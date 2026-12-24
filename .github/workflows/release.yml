@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.26.8"
+          go-version: "1.26.12"
           cache: true
       - name: Install Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
@@ -74,7 +74,7 @@ jobs:
             [[ "$pinned" =~ @sha256:[0-9a-f]{64}$ ]]
             printf '%s\n' "$pinned"
           }
-          printf 'go_build=%s\n' "$(resolve 'golang:1.26.8-alpine3.23')" >> "$GITHUB_OUTPUT"
+          printf 'go_build=%s\n' "$(resolve 'golang:1.26.12-alpine3.24')" >> "$GITHUB_OUTPUT"
           printf 'runtime=%s\n' "$(resolve 'alpine:3.23')" >> "$GITHUB_OUTPUT"
       - name: Build and push immutable image
         id: image

@@ -1,6 +1,6 @@
 module family-photo-cloud
 
-go 1.26.8
+go 1.26.12
 
 require (
 	github.com/fergusstrange/embedded-postgres v1.34.0
