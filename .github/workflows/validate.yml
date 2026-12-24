@@ -43,6 +43,9 @@ jobs:
         with:
           go-version: "1.26.12"
           cache: true
+      # The library integration tests generate their own synthetic H.264 clips.
+      - name: Install ffmpeg for synthetic test videos
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: make integration-test
 
   terraform:
