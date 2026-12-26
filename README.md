@@ -37,6 +37,8 @@ The accepted direction is:
 For an always-on Linux box and a tested library migration path, follow [ThinkCentre host](docs/runbooks/thinkcentre-host.md).
 For free private family access (Tailscale + web app + iOS Shortcut), see
 [tailnet-family](docs/runbooks/tailnet-family.md).
+Drives, backups, accounts, limits and logs are managed from the phone in the
+[admin panel](docs/runbooks/admin-panel.md).
 For parents using iPhones, see [Hướng dẫn cho ba mẹ](docs/huong-dan-gia-dinh.md).
 
 The web app at `/app/` is modelled on the iPhone Photos app: a timeline by date

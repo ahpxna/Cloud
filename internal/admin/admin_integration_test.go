@@ -156,6 +156,11 @@ func TestPanelAccess(t *testing.T) {
 		expect(owner, http.MethodGet, "/v1/admin/"+path, "", 200, "")
 	}
 
+	// The page reads every list without checking for null.
+	if _, answer := call(owner, http.MethodGet, "/v1/admin/drives", ""); answer["detected"] == nil {
+		t.Error("detected is null when no new drive is connected")
+	}
+
 	pause := `{"uploads_paused":true}`
 	expect(owner, http.MethodPatch, "/v1/admin/settings", pause, 403, "admin_locked")
 	expect(owner, http.MethodPost, "/v1/admin/unlock", `{"password":"wrong password here"}`, 401, "")

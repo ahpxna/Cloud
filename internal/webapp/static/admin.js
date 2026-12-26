@@ -223,7 +223,7 @@ function askAdminNumber({ title, text, value, unit, min, max, reset }) {
         closeSheet();
       } },
       el("p", { class: "muted", text }),
-      el("label", { text: unit + (max === undefined ? "" : " (từ " + min.toLocaleString("vi-VN") + " đến " + max.toLocaleString("vi-VN") + ")") }, input),
+      el("label", { text: "Từ " + min.toLocaleString("vi-VN") + " đến " + max.toLocaleString("vi-VN") + " " + unit }, input),
       el("button", { type: "submit", class: "primary" }, "Lưu")),
       reset ? el("button", { class: "secondary", onclick: () => {
         answer = null;
@@ -358,7 +358,7 @@ function drivesPage([data, settings]) {
     ...data.detected.map(detectedCard),
     ...data.drives.map((drive) => driveCard(drive, several)),
     several ? balancerCard(data) : null,
-    several ? adminCard("Cách chia ảnh", settingRows(["strategy", "balance", "balance_threshold_percent", "balance_mb_per_second", "balance_night_only"], settings)) : null,
+    several ? adminCard("Tuỳ chỉnh", settingRows(["strategy", "balance", "balance_threshold_percent", "balance_mb_per_second", "balance_night_only"], settings)) : null,
     several ? null : adminCard("Thêm ổ mới",
       adminNote("Cắm SSD hoặc USB vào máy chủ, rồi chạy lệnh dưới trên máy đó. Ổ sẽ tự hiện ở đây để bạn bấm Thêm."),
       el("code", { class: "secret", text: "sudo make add-drive" }),
@@ -660,7 +660,7 @@ function checkCard(check) {
   if (check.running) result = "Đã xem " + check.done.toLocaleString("vi-VN") + " / " + check.total.toLocaleString("vi-VN") + " mục.";
   else if (check.error === "stopped") result = "Đã dừng giữa chừng.";
   else if (check.error) result = "Không kiểm tra hết được. Xem nhật ký.";
-  else if (check.finished_at) result = bad ? bad + " mục có vấn đề. Hãy khôi phục từ bản sao lưu." : "Cả " + check.done.toLocaleString("vi-VN") + " mục đều đủ file.";
+  else if (check.finished_at) result = bad ? bad + " mục có vấn đề. Hãy khôi phục từ bản sao lưu." : (check.offline ? "Không thấy lỗi ở " + (check.done - check.offline).toLocaleString("vi-VN") + " mục đã xem được." : "Cả " + check.done.toLocaleString("vi-VN") + " mục đều đủ file.");
   return adminCard("Kiểm tra file ảnh",
     el("p", { class: check.finished_at && bad ? "admin-bad" : "muted", text: result }),
     check.running && check.total ? adminBar(check.done / check.total, "", "Kiểm tra file") : null,
@@ -776,9 +776,9 @@ async function refreshAdmin(now) {
     if (turn !== admin.turn) return;
     const seen = JSON.stringify(data);
     if (!now && (seen === admin.shown || busy())) return;
-    admin.shown = seen;
     const top = window.scrollY;
     page.replaceChildren(...build(data).flat().filter(Boolean));
+    admin.shown = seen;
     window.scrollTo(0, top);
   } catch (error) {
     if (turn !== admin.turn) return;

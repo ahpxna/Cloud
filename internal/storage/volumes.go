@@ -392,7 +392,7 @@ func (s *Set) Volumes() []Volume {
 func (s *Set) Detected() []Detected {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return slices.Clone(s.detected)
+	return append([]Detected{}, s.detected...)
 }
 
 func (s *Set) sorted() []*Volume {

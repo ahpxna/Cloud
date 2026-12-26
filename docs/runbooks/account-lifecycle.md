@@ -14,6 +14,7 @@ access token expires.
 | Situation | Command | Effect |
 | --- | --- | --- |
 | New family member | `make create-user EMAIL=… [ROLE=member]` | Prompts for an initial password (minimum 12 characters). |
+| Choose who opens the [admin panel](admin-panel.md) | `make set-role EMAIL=… ROLE=admin` | `ROLE=member` closes it at once. The last admin cannot be demoted. |
 | Review accounts | `make list-users` | Email, role, state, MFA on/off and live device count. No secrets. |
 | Lost or stolen phone | `make revoke-sessions EMAIL=…` | Signs every device out. The person signs in again on remaining devices. |
 | Forgotten password | `make reset-password EMAIL=…` | Prompts for a new password and signs every device out. |

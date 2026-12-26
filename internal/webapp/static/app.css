@@ -1008,6 +1008,7 @@ progress::-moz-progress-bar { background: var(--primary); }
 .admin-home { display: flex; flex-direction: column; }
 .admin-home .admin-nav { order: 1; }
 .admin-home .admin-nav li:first-child { display: none; }
+.admin-home .admin-nav li:nth-child(2) { background: none; }
 .admin-nav .row-button { min-height: 60px; }
 .admin-page > :first-child { margin-top: 12px; }
 .admin-page > .primary { margin: 0 0 12px; }

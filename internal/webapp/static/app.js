@@ -248,7 +248,8 @@ async function api(path, options = {}) {
   const token = await accessToken();
   const headers = { ...(options.headers || {}), Authorization: "Bearer " + token };
   const response = await fetch(path, { ...options, headers });
-  if (response.status === 401 && !path.startsWith("/v1/auth/library-lock")) {
+  // These two answer 401 to a mistyped password, not to an ended sign-in.
+  if (response.status === 401 && !path.startsWith("/v1/auth/library-lock") && path !== "/v1/admin/unlock") {
     credentials.clear();
     throw new SignedOut();
   }
