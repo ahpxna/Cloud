@@ -16,12 +16,16 @@ import (
 	"strings"
 	"time"
 
+	"family-photo-cloud/internal/storage"
+
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type assetRow struct {
 	ID         string
 	StorageKey string
+	Volume     string
 	ByteSize   int64
 	Expected   [32]byte
 }
@@ -57,6 +61,7 @@ func run() error {
 	flags := flag.NewFlagSet("scrub", flag.ContinueOnError)
 	mediaRoot := flags.String("media-root", envString("PHOTO_MEDIA_ROOT", "/srv/media"), "media filesystem root")
 	output := flags.String("output", "", "optional JSON report path")
+	volumesRoot := flags.String("volumes-root", envString("PHOTO_VOLUMES_ROOT", "/srv/volumes"), "folder that holds the other photo drives")
 	limit := flags.Int("limit", 0, "maximum assets to check; 0 means all")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return err
@@ -82,7 +87,7 @@ func run() error {
 
 	started := time.Now().UTC()
 	rows, err := pool.Query(ctx, `
-        SELECT id::text, storage_key, byte_size, content_sha256
+        SELECT id::text, storage_key, volume, byte_size, content_sha256
         FROM assets
         WHERE deleted_at IS NULL
         ORDER BY id`)
@@ -98,14 +103,20 @@ func run() error {
 		}
 		var asset assetRow
 		var expected []byte
-		if err := rows.Scan(&asset.ID, &asset.StorageKey, &asset.ByteSize, &expected); err != nil {
+		if err := rows.Scan(&asset.ID, &asset.StorageKey, &asset.Volume, &asset.ByteSize, &expected); err != nil {
 			return fmt.Errorf("scan asset: %w", err)
 		}
 		if len(expected) != sha256.Size {
 			return fmt.Errorf("asset %s has invalid stored SHA-256 length", asset.ID)
 		}
 		copy(asset.Expected[:], expected)
-		item := checkAsset(ctx, root, asset)
+		item, err := checkCurrent(ctx, pool, root, *volumesRoot, asset)
+		if err != nil {
+			return fmt.Errorf("locate asset %s: %w", asset.ID, err)
+		}
+		if item.Result == "" {
+			continue
+		}
 		if err := recordCheck(ctx, pool, asset, item); err != nil {
 			return fmt.Errorf("record integrity check for %s: %w", asset.ID, err)
 		}
@@ -139,6 +150,32 @@ func run() error {
 		return errors.New("integrity failures detected")
 	}
 	return nil
+}
+
+// checkCurrent checks an asset where it is now: the load balancer may move it
+// between drives, or the owner delete it, while the inventory is being read.
+func checkCurrent(ctx context.Context, pool *pgxpool.Pool, root, volumesRoot string, asset assetRow) (result, error) {
+	for {
+		folder, err := storage.Folder(root, volumesRoot, asset.Volume)
+		item := result{AssetID: asset.ID, StorageKey: asset.StorageKey, Result: "io_error", ErrorCode: "drive_offline",
+			ExpectedSHA256: hex.EncodeToString(asset.Expected[:])}
+		if err == nil {
+			item = checkAsset(ctx, folder, asset)
+		}
+		if item.Result == "match" {
+			return item, nil
+		}
+		var volume string
+		err = pool.QueryRow(ctx, `SELECT volume FROM assets WHERE id = $1::uuid AND deleted_at IS NULL`, asset.ID).Scan(&volume)
+		if errors.Is(err, pgx.ErrNoRows) {
+			item.Result = "" // deleted meanwhile
+			return item, nil
+		}
+		if err != nil || volume == asset.Volume {
+			return item, err
+		}
+		asset.Volume = volume
+	}
 }
 
 func checkAsset(ctx context.Context, root string, asset assetRow) result {

@@ -30,7 +30,7 @@ type API struct {
 	tokens              *auth.AccessTokenManager
 	now                 func() time.Time
 	availableBytes      func() (int64, error)
-	minimumFreeBytes    int64
+	minimumFreeBytes    func() int64
 	maxActiveSessions   int
 	createWindow        time.Duration
 	maxCreatesPerWindow int
@@ -58,7 +58,7 @@ func (api *API) EnableExtras(extras SessionExtras) {
 	api.extras = extras
 }
 
-func NewAPI(repository Repository, maxBytes, chunkBytes int64, tokens *auth.AccessTokenManager, availableBytes func() (int64, error), minimumFreeBytes int64, maxActiveSessions int, createWindow time.Duration, maxCreatesPerWindow int, restart func(context.Context, string, string) (Session, error)) *API {
+func NewAPI(repository Repository, maxBytes, chunkBytes int64, tokens *auth.AccessTokenManager, availableBytes func() (int64, error), minimumFreeBytes func() int64, maxActiveSessions int, createWindow time.Duration, maxCreatesPerWindow int, restart func(context.Context, string, string) (Session, error)) *API {
 	return &API{
 		repository:          repository,
 		maxBytes:            maxBytes,
@@ -361,7 +361,7 @@ func (api *API) create(w http.ResponseWriter, r *http.Request, principal auth.Pr
 		ExpiresAt:           now.Add(7 * 24 * time.Hour),
 		Now:                 now,
 		AvailableBytes:      availableBytes,
-		MinimumFreeBytes:    api.minimumFreeBytes,
+		MinimumFreeBytes:    api.minimumFreeBytes(),
 		MaxActiveSessions:   api.maxActiveSessions,
 		CreateWindow:        api.createWindow,
 		MaxCreatesPerWindow: api.maxCreatesPerWindow,

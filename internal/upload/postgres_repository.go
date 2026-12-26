@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"family-photo-cloud/internal/storage"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -516,7 +518,7 @@ func (r *PostgresRepository) MarkCommitting(ctx context.Context, id, storageKey 
 	return nil
 }
 
-func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey string, hash [32]byte) error {
+func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -541,23 +543,29 @@ func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey s
 	err = tx.QueryRow(ctx, `
         INSERT INTO assets (
             owner_id, upload_session_id, storage_key, original_filename,
-            media_type, byte_size, content_sha256
-        ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)
+            media_type, byte_size, content_sha256, volume
+        ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (owner_id, content_sha256) WHERE deleted_at IS NULL DO NOTHING
         RETURNING id::text`,
 		session.OwnerID, session.ID, storageKey, session.OriginalFilename,
-		session.MediaType, session.ExpectedSize, hash[:]).Scan(&assetID)
+		session.MediaType, session.ExpectedSize, hash[:], volume).Scan(&assetID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var existingStorageKey string
+		var existingStorageKey, existingVolume string
 		err = tx.QueryRow(ctx, `
-            SELECT id::text, storage_key FROM assets
+            SELECT id::text, storage_key, volume FROM assets
             WHERE owner_id = $1::uuid AND content_sha256 = $2 AND deleted_at IS NULL
-	            `, session.OwnerID, hash[:]).Scan(&assetID, &existingStorageKey)
+	            `, session.OwnerID, hash[:]).Scan(&assetID, &existingStorageKey, &existingVolume)
 		if err != nil {
 			return err
 		}
 		if existingStorageKey != storageKey || storageKey != session.FinalStorageKey {
 			return fmt.Errorf("deduplicated asset has inconsistent storage key: %w", ErrInvalidState)
+		}
+		// The copy just verified replaces one on a drive that is away or damaged.
+		if existingVolume != volume {
+			if err := storage.Repoint(ctx, tx, assetID, existingVolume, volume); err != nil {
+				return err
+			}
 		}
 		// Uploading a photo that sits in Recently Deleted brings it back.
 		if err := restoreTrashedAsset(ctx, tx, assetID); err != nil {
@@ -653,6 +661,26 @@ func (r *PostgresRepository) MarkFailed(ctx context.Context, id, errorCode strin
         )
         INSERT INTO upload_events (upload_session_id, owner_id, event_type, error_code)
 		SELECT id, owner_id, 'failed', $2 FROM changed`, id, errorCode, fence)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() != 1 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+// RequeueFailed lets the verifier try a failed upload once more.
+func (r *PostgresRepository) RequeueFailed(ctx context.Context, id string) error {
+	command, err := r.pool.Exec(ctx, `
+        WITH changed AS (
+            UPDATE upload_sessions
+            SET state = 'received', received_size = expected_size, last_error_code = NULL, updated_at = now()
+            WHERE id = $1::uuid AND state = 'failed'
+            RETURNING id, owner_id
+        )
+        INSERT INTO upload_events (upload_session_id, owner_id, event_type)
+        SELECT id, owner_id, 'resumed' FROM changed`, id)
 	if err != nil {
 		return err
 	}
@@ -883,6 +911,8 @@ type PurgeCandidate struct {
 	ID            string
 	OwnerID       string
 	StorageKey    string
+	Volume        string
+	ByteSize      int64
 	ContentSHA256 [32]byte
 }
 
@@ -892,10 +922,10 @@ func (r *PostgresRepository) PurgeCandidate(ctx context.Context, ownerID, assetI
 	var candidate PurgeCandidate
 	var hash []byte
 	err := r.pool.QueryRow(ctx, `
-        SELECT id::text, owner_id::text, storage_key, content_sha256 FROM assets
+        SELECT id::text, owner_id::text, storage_key, volume, byte_size, content_sha256 FROM assets
         WHERE id = $1::uuid AND owner_id = $2::uuid AND deleted_at IS NULL
           AND trashed_at IS NOT NULL AND ($3::timestamptz IS NULL OR trashed_at <= $3)`,
-		assetID, ownerID, trashedBefore).Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &hash)
+		assetID, ownerID, trashedBefore).Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.ByteSize, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PurgeCandidate{}, ErrNotFound
 	}
@@ -909,13 +939,13 @@ func (r *PostgresRepository) PurgeCandidate(ctx context.Context, ownerID, assetI
 	return candidate, nil
 }
 
-// ExpiredTrash lists assets binned before cutoff, oldest first.
-func (r *PostgresRepository) ExpiredTrash(ctx context.Context, cutoff time.Time, limit int) ([]PurgeCandidate, error) {
+// ExpiredTrash lists assets on the named drives binned before cutoff, oldest first.
+func (r *PostgresRepository) ExpiredTrash(ctx context.Context, cutoff time.Time, drives []string, limit int) ([]PurgeCandidate, error) {
 	rows, err := r.pool.Query(ctx, `
-        SELECT id::text, owner_id::text, storage_key, content_sha256 FROM assets
-        WHERE deleted_at IS NULL AND trashed_at IS NOT NULL AND trashed_at <= $1
+        SELECT id::text, owner_id::text, storage_key, volume, byte_size, content_sha256 FROM assets
+        WHERE deleted_at IS NULL AND trashed_at IS NOT NULL AND trashed_at <= $1 AND volume = ANY($2)
         ORDER BY trashed_at, id
-        LIMIT $2`, cutoff, limit)
+        LIMIT $3`, cutoff, drives, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -924,7 +954,7 @@ func (r *PostgresRepository) ExpiredTrash(ctx context.Context, cutoff time.Time,
 	for rows.Next() {
 		var candidate PurgeCandidate
 		var hash []byte
-		if err := rows.Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &hash); err != nil {
+		if err := rows.Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.ByteSize, &hash); err != nil {
 			return nil, err
 		}
 		if len(hash) == 32 {
@@ -947,10 +977,10 @@ func (r *PostgresRepository) PurgeAsset(ctx context.Context, candidate PurgeCand
 	defer tx.Rollback(ctx)
 	command, err := tx.Exec(ctx, `
         UPDATE assets SET deleted_at = now()
-        WHERE id = $1::uuid AND owner_id = $2::uuid AND storage_key = $3
+        WHERE id = $1::uuid AND owner_id = $2::uuid AND storage_key = $3 AND volume = $5
           AND deleted_at IS NULL AND trashed_at IS NOT NULL
           AND ($4::timestamptz IS NULL OR trashed_at <= $4)`,
-		candidate.ID, candidate.OwnerID, candidate.StorageKey, trashedBefore)
+		candidate.ID, candidate.OwnerID, candidate.StorageKey, trashedBefore, candidate.Volume)
 	if err != nil {
 		return err
 	}

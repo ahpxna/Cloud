@@ -14,6 +14,7 @@ import (
 	"family-photo-cloud/internal/account"
 	"family-photo-cloud/internal/auth"
 	"family-photo-cloud/internal/library"
+	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
 	"family-photo-cloud/internal/webapp"
 
@@ -57,6 +58,27 @@ type Config struct {
 	// PhotoTimezone interprets capture times written without an offset.
 	PhotoTimezone *time.Location
 	Logger        *slog.Logger
+	// Volumes is the drives originals are spread over. When nil everything
+	// stays on MediaRoot.
+	Volumes *storage.Set
+	// Moves and Balancing let originals move between drives in the background.
+	Moves     storage.MoveStore
+	Balancing func() storage.BalancerSettings
+	// Limits is asked for every upload. When nil the limits above apply.
+	Limits func() Limits
+	// Admin builds the handler for /v1/admin/.
+	Admin func(Operations) (http.Handler, error)
+}
+
+// Operations is what the admin panel can ask the running gateway to do.
+type Operations struct {
+	Balancer *upload.Balancer // nil when originals cannot move
+	// VerifyAgain checks an upload that failed after all its bytes arrived.
+	VerifyAgain func(ctx context.Context, uploadID string) error
+	// RemoveUpload deletes an unfinished or failed upload and its bytes.
+	RemoveUpload func(ctx context.Context, uploadID string) error
+	// Wake starts the background work on new items right away.
+	Wake func()
 }
 
 type Server struct {
@@ -106,7 +128,21 @@ func New(config Config) (*Server, error) {
 		config.Logger = slog.Default()
 	}
 
-	processor, err := upload.NewProcessor(config.Repository, config.MediaRoot)
+	if config.Limits == nil {
+		fixed := Limits{
+			MinimumFreeBytes: config.MinimumFreeBytes, ConcurrentUploads: config.MaxConcurrentPatches,
+			ConcurrentUploadsPerUser: config.MaxPatchesPerUser, TrashRetention: library.TrashRetention,
+		}
+		config.Limits = func() Limits { return fixed }
+	}
+	if config.Volumes == nil {
+		volumes, err := storage.Open(context.Background(), storage.Config{MainRoot: config.MediaRoot})
+		if err != nil {
+			return nil, err
+		}
+		config.Volumes = volumes
+	}
+	processor, err := upload.NewVolumeProcessor(config.Repository, config.Volumes)
 	if err != nil {
 		return nil, err
 	}
@@ -213,15 +249,10 @@ func New(config Config) (*Server, error) {
 		}
 	}
 	if config.Library != nil {
-		maintenance := &library.Maintenance{Store: config.Library, MediaRoot: processor.MediaRoot(), Location: config.PhotoTimezone, Logger: config.Logger}
+		maintenance := &library.Maintenance{Store: config.Library, Volumes: config.Volumes, Location: config.PhotoTimezone, Logger: config.Logger}
 		server.wg.Add(1)
 		go func() {
 			defer server.wg.Done()
-			if canPurge {
-				if err := processor.SweepPurging(ctx, purgeStore); err != nil {
-					config.Logger.Error("finish interrupted deletions", "error", err)
-				}
-			}
 			ticker := time.NewTicker(config.ReconcileInterval)
 			defer ticker.Stop()
 			lastRetention := time.Time{}
@@ -240,7 +271,10 @@ func New(config Config) (*Server, error) {
 				}
 				if canPurge && time.Since(lastRetention) >= time.Hour {
 					lastRetention = time.Now()
-					cutoff := time.Now().Add(-library.TrashRetention)
+					if err := processor.SweepPurging(ctx, purgeStore); err != nil {
+						config.Logger.Error("finish interrupted deletions", "error", err)
+					}
+					cutoff := time.Now().Add(-config.Limits().TrashRetention)
 					for {
 						purged, err := processor.PurgeExpiredTrash(ctx, purgeStore, cutoff, 100)
 						if err != nil {
@@ -261,6 +295,32 @@ func New(config Config) (*Server, error) {
 			}
 		}()
 	}
+
+	var balancer *upload.Balancer
+	if config.Moves != nil && config.Balancing != nil {
+		balancer = upload.NewBalancer(processor, config.Moves, config.Balancing, config.PhotoTimezone, config.Logger)
+		server.wg.Add(1)
+		go func() {
+			defer server.wg.Done()
+			balancer.Run(ctx, config.ReconcileInterval)
+		}()
+	}
+	server.wg.Add(1)
+	go func() {
+		defer server.wg.Done()
+		ticker := time.NewTicker(config.ReconcileInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := config.Volumes.Refresh(ctx); err != nil && ctx.Err() == nil {
+					config.Logger.Error("look at photo drives", "error", err)
+				}
+			}
+		}
+	}()
 
 	server.wg.Add(3)
 	go func() {
@@ -394,7 +454,7 @@ func New(config Config) (*Server, error) {
 	})
 	readyHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		available, err := upload.AvailableBytes(config.MediaRoot)()
-		if err != nil || available < config.MinimumFreeBytes || upload.CheckWritable(config.MediaRoot) != nil {
+		if err != nil || available < config.Limits().MinimumFreeBytes || upload.CheckWritable(config.MediaRoot) != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("{\"status\":\"not_ready\"}\n"))
@@ -415,7 +475,7 @@ func New(config Config) (*Server, error) {
 	// Compatibility alias for local probes; readiness is deliberately stricter
 	// than liveness and is the endpoint used by Compose.
 	mux.Handle("GET /healthz", readyHandler)
-	uploadAPI := upload.NewAPI(config.Repository, config.MaxUploadBytes, config.ChunkBytes, config.Tokens, upload.AvailableBytes(config.MediaRoot), config.MinimumFreeBytes, config.MaxActiveUploadSessions, config.UploadSessionCreateWindow, config.MaxUploadCreatesPerWindow, func(requestContext context.Context, id, ownerID string) (upload.Session, error) {
+	uploadAPI := upload.NewAPI(config.Repository, config.MaxUploadBytes, config.ChunkBytes, config.Tokens, upload.AvailableBytes(config.MediaRoot), func() int64 { return config.Limits().MinimumFreeBytes }, config.MaxActiveUploadSessions, config.UploadSessionCreateWindow, config.MaxUploadCreatesPerWindow, func(requestContext context.Context, id, ownerID string) (upload.Session, error) {
 		unlock, err := lockUpload(requestContext, id)
 		if err != nil {
 			return upload.Session{}, err
@@ -466,6 +526,8 @@ func New(config Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	libraryAPI.UseVolumes(config.Volumes)
+	libraryAPI.UseTrashRetention(func() time.Duration { return config.Limits().TrashRetention })
 	libraryAPI.EnableViewTickets(config.Tokens)
 	if config.Accounts != nil && config.Library != nil {
 		reader, ok := config.Accounts.(auth.LibraryLockReader)
@@ -491,11 +553,11 @@ func New(config Config) (*Server, error) {
 	}
 	mux.Handle("/v1/library/", authenticate(config.Tokens, config.Accounts, libraryAPI))
 	mux.Handle("/v1/activity", authenticate(config.Tokens, config.Accounts, libraryAPI))
-	mux.Handle("/v1/upload-sessions", authenticate(config.Tokens, config.Accounts, uploadAPI))
+	mux.Handle("/v1/upload-sessions", refuseWhilePaused(config.Limits, authenticate(config.Tokens, config.Accounts, uploadAPI)))
 	mux.Handle("/v1/upload-sessions/", authenticateUploadPreview(config.Tokens, config.Accounts, uploadAPI))
 
 	strippedTus := http.StripPrefix(strings.TrimSuffix(tusBasePath, "/"), tusHandler)
-	limiter := newPatchLimiter(config.MaxConcurrentPatches, config.MaxPatchesPerUser)
+	limiter := newPatchLimiter(config.Limits)
 	uploadKeys := config.UploadKeys
 	if uploadKeys == nil {
 		uploadKeys, _ = config.Accounts.(UploadKeyVerifier)
@@ -511,7 +573,7 @@ func New(config Config) (*Server, error) {
 		keys:                uploadKeys,
 		maxBytes:            config.MaxUploadBytes,
 		availableBytes:      upload.AvailableBytes(config.MediaRoot),
-		minimumFreeBytes:    config.MinimumFreeBytes,
+		limits:              config.Limits,
 		maxActiveSessions:   config.MaxActiveUploadSessions,
 		createWindow:        config.UploadSessionCreateWindow,
 		maxCreatesPerWindow: config.MaxUploadCreatesPerWindow,
@@ -520,6 +582,36 @@ func New(config Config) (*Server, error) {
 		readIdleTimeout:     2 * time.Minute,
 	}
 	mux.Handle(directUploadPath, directUploads)
+	if config.Admin != nil {
+		adminAPI, err := config.Admin(Operations{
+			Balancer: balancer,
+			VerifyAgain: func(ctx context.Context, id string) error {
+				unlock, err := lockUpload(ctx, id)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				if err := processor.VerifyAgain(ctx, id); err != nil {
+					return err
+				}
+				wake()
+				return nil
+			},
+			RemoveUpload: func(ctx context.Context, id string) error {
+				unlock, err := lockUpload(ctx, id)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				return processor.Discard(ctx, id)
+			},
+			Wake: notifyLibrary,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("configure admin panel: %w", err)
+		}
+		mux.Handle("/v1/admin/", authenticate(config.Tokens, config.Accounts, adminAPI))
+	}
 	protectedTus := authenticateTus(config.Tokens, config.Accounts, config.Repository, limiter, config.ChunkBytes, strippedTus)
 	mux.Handle(strings.TrimSuffix(tusBasePath, "/"), protectedTus)
 	mux.Handle(tusBasePath, protectedTus)
@@ -810,49 +902,6 @@ func authenticateTus(
 		}
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
 	})
-}
-
-type patchLimiter struct {
-	global  chan struct{}
-	perUser int
-	mu      sync.Mutex
-	users   map[string]int
-}
-
-func newPatchLimiter(global, perUser int) *patchLimiter {
-	return &patchLimiter{global: make(chan struct{}, global), perUser: perUser, users: make(map[string]int)}
-}
-
-func (limiter *patchLimiter) Acquire(userID string) bool {
-	limiter.mu.Lock()
-	if limiter.users[userID] >= limiter.perUser {
-		limiter.mu.Unlock()
-		return false
-	}
-	limiter.users[userID]++
-	limiter.mu.Unlock()
-
-	select {
-	case limiter.global <- struct{}{}:
-		return true
-	default:
-		limiter.ReleaseUser(userID)
-		return false
-	}
-}
-
-func (limiter *patchLimiter) Release(userID string) {
-	<-limiter.global
-	limiter.ReleaseUser(userID)
-}
-
-func (limiter *patchLimiter) ReleaseUser(userID string) {
-	limiter.mu.Lock()
-	limiter.users[userID]--
-	if limiter.users[userID] == 0 {
-		delete(limiter.users, userID)
-	}
-	limiter.mu.Unlock()
 }
 
 func authenticateHeader(tokens *auth.AccessTokenManager, header string) (auth.Principal, bool) {

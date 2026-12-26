@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -171,11 +170,7 @@ func (api *API) serveDownload(w http.ResponseWriter, r *http.Request, principal 
 	archive := zip.NewWriter(writer)
 	used := map[string]int{}
 	for _, item := range items {
-		path, err := api.originalPath(item.StorageKey)
-		if err != nil {
-			return
-		}
-		file, err := os.Open(path)
+		file, err := api.volumes.Open(item.StorageKey)
 		if err != nil {
 			return
 		}

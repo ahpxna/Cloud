@@ -175,6 +175,9 @@ services:
       UPLOAD_SESSION_CREATE_WINDOW: ${UPLOAD_SESSION_CREATE_WINDOW:-1m}
       MAX_UPLOAD_SESSION_CREATES_PER_WINDOW: ${MAX_UPLOAD_SESSION_CREATES_PER_WINDOW:-30}
       PHOTO_MEDIA_ROOT: /srv/media
+      PHOTO_VOLUMES_ALLOW_SAME_DISK: ${PHOTO_VOLUMES_ALLOW_SAME_DISK:-false}
+      # Used only by the admin panel to manage family accounts.
+      ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?set ADMIN_DB_PASSWORD in .env}
       TUS_MAX_UPLOAD_BYTES: ${TUS_MAX_UPLOAD_BYTES:-21474836480}
       TUS_MVP_CHUNK_BYTES: ${TUS_MVP_CHUNK_BYTES:-33554432}
       VERIFICATION_WORKERS: ${VERIFICATION_WORKERS:-2}
@@ -200,6 +203,13 @@ services:
       # Staging, quarantine, and originals intentionally share one mount. This
       # is required for no-replace atomic commit semantics.
       - ${PHOTO_MEDIA_HOST_ROOT:-./.data/media}:/srv/media
+      # Every folder below this one can be another photo drive.
+      - type: bind
+        source: ${PHOTO_VOLUMES_HOST_ROOT:-./.data/volumes}
+        target: /srv/volumes
+        bind:
+          create_host_path: true
+          propagation: ${PHOTO_VOLUMES_PROPAGATION:-rprivate}
     depends_on:
       postgres:
         condition: service_healthy
@@ -359,6 +369,13 @@ services:
     networks: [database]
     volumes:
       - ${PHOTO_MEDIA_HOST_ROOT:-./.data/media}:/srv/media:ro
+      - type: bind
+        source: ${PHOTO_VOLUMES_HOST_ROOT:-./.data/volumes}
+        target: /srv/volumes
+        read_only: true
+        bind:
+          create_host_path: true
+          propagation: ${PHOTO_VOLUMES_PROPAGATION:-rprivate}
       - ${INTEGRITY_REPORT_DIR:-./.data/integrity-reports}:/reports
     depends_on:
       postgres:

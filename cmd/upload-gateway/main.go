@@ -21,20 +21,23 @@ import (
 	"family-photo-cloud/internal/auth"
 	"family-photo-cloud/internal/gateway"
 	"family-photo-cloud/internal/library"
+	"family-photo-cloud/internal/settings"
+	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := run(logger); err != nil {
+	level := new(slog.LevelVar)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	if err := run(logger, level); err != nil {
 		logger.Error("upload gateway stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger, level *slog.LevelVar) error {
 	key, err := decodeSecretEnv("ACCESS_TOKEN_HMAC_KEY_BASE64")
 	if err != nil {
 		return err
@@ -133,6 +136,30 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("PHOTO_TIMEZONE: %w", err)
 		}
 	}
+	live, err := settings.Load(startupContext, pool, settings.Defaults(minimumFreeBytes, maxConcurrentPatches, maxPatchesPerUser), func(values settings.Values) {
+		level.Set(slog.LevelInfo)
+		if values.DebugLog {
+			level.Set(slog.LevelDebug)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	drives := storage.NewPostgresStore(pool)
+	allowSameDisk, _ := strconv.ParseBool(os.Getenv("PHOTO_VOLUMES_ALLOW_SAME_DISK"))
+	volumes, err := storage.Open(startupContext, storage.Config{
+		MainRoot:      mediaRoot,
+		VolumesRoot:   envString("PHOTO_VOLUMES_ROOT", "/srv/volumes"),
+		Store:         drives,
+		Policy:        func() storage.Policy { return live.Values().Policy() },
+		AllowSameDisk: allowSameDisk,
+	})
+	if err != nil {
+		return err
+	}
+	if err := volumes.ClearIncoming(); err != nil {
+		return fmt.Errorf("clear unfinished copies: %w", err)
+	}
 	application, err := gateway.New(gateway.Config{
 		Repository:                repository,
 		Accounts:                  account.NewPostgresRepository(pool),
@@ -157,6 +184,10 @@ func run(logger *slog.Logger) error {
 		CanonicalHost:             os.Getenv("CANONICAL_HOST"),
 		Library:                   library.NewPostgresStore(pool),
 		PhotoTimezone:             photoTimezone,
+		Volumes:                   volumes,
+		Moves:                     drives,
+		Balancing:                 func() storage.BalancerSettings { return live.Values().Balancer() },
+		Limits:                    func() gateway.Limits { return live.Values().Limits() },
 		Logger:                    logger,
 	})
 	if err != nil {

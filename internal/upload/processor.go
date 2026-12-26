@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"family-photo-cloud/internal/storage"
 )
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
@@ -22,6 +25,7 @@ var safeID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 type Processor struct {
 	repository Repository
 	mediaRoot  string
+	volumes    *storage.Set
 	// content serializes, per owner and content hash, committing an upload
 	// and permanently deleting an asset, which touch the same
 	// content-addressed file. The writer lease guarantees a single gateway
@@ -103,22 +107,27 @@ type TusResourceInspection struct {
 	Size   int64
 }
 
+// NewProcessor keeps every original on the main drive.
 func NewProcessor(repository Repository, mediaRoot string) (*Processor, error) {
-	absolute, err := filepath.Abs(mediaRoot)
+	volumes, err := storage.Open(context.Background(), storage.Config{MainRoot: mediaRoot})
 	if err != nil {
-		return nil, fmt.Errorf("resolve media root: %w", err)
+		return nil, err
 	}
+	return NewVolumeProcessor(repository, volumes)
+}
+
+// NewVolumeProcessor spreads originals over the drives in volumes.
+func NewVolumeProcessor(repository Repository, volumes *storage.Set) (*Processor, error) {
+	absolute := volumes.MainRoot()
 	for _, directory := range []string{
 		filepath.Join(absolute, ".staging", "tus"),
 		filepath.Join(absolute, ".quarantine"),
-		filepath.Join(absolute, ".purging"),
-		filepath.Join(absolute, "originals"),
 	} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return nil, fmt.Errorf("create media directory: %w", err)
 		}
 	}
-	return &Processor{repository: repository, mediaRoot: absolute}, nil
+	return &Processor{repository: repository, mediaRoot: absolute, volumes: volumes}, nil
 }
 
 func (p *Processor) StagingDirectory() string {
@@ -234,14 +243,23 @@ func (p *Processor) Process(ctx context.Context, id string) error {
 
 	storageKey := finalStorageKey(session)
 	stagePath := filepath.Join(p.StagingDirectory(), session.ID)
-	finalPath := filepath.Join(p.mediaRoot, filepath.FromSlash(storageKey))
+	// An identical file may already be on some drive.
+	volume, finalErr := p.volumes.Locate(storageKey)
+	stored := finalErr == nil
 	sourcePath := stagePath
+	staged := true
 	if _, statErr := os.Stat(stagePath); errors.Is(statErr, os.ErrNotExist) {
-		if _, finalErr := os.Stat(finalPath); finalErr == nil {
-			sourcePath = finalPath
-		} else if errors.Is(finalErr, os.ErrNotExist) {
+		staged = false
+		switch {
+		case stored:
+			if sourcePath, err = p.volumes.Path(volume, storageKey); err != nil {
+				return err
+			}
+		case errors.Is(finalErr, os.ErrNotExist):
 			return p.recoverQuarantine(ctx, session)
-		} else {
+		case errors.Is(finalErr, storage.ErrDriveOffline):
+			return finalErr // tried again once the drive is back
+		default:
 			return p.fail(ctx, session.ID, "destination_stat_failed", finalErr)
 		}
 	} else if statErr != nil {
@@ -253,6 +271,9 @@ func (p *Processor) Process(ctx context.Context, id string) error {
 		return p.fail(ctx, session.ID, "content_read_failed", err)
 	}
 	if observedSize != session.ExpectedSize || !bytes.Equal(observedHash[:], session.ClientSHA256[:]) {
+		if !staged && volume != storage.Main {
+			return p.fail(ctx, session.ID, "content_missing", storage.ErrDamaged)
+		}
 		if session.State != StateQuarantining {
 			if err := p.repository.MarkQuarantineIntent(ctx, session.ID, observedHash, "sha256_or_size_mismatch"); err != nil {
 				return err
@@ -284,28 +305,62 @@ func (p *Processor) Process(ctx context.Context, id string) error {
 		return err
 	}
 
-	if sourcePath != finalPath {
-		if err := commitWithoutReplace(ctx, sourcePath, finalPath, observedHash, observedSize); err != nil {
-			// Stay COMMITTING. Startup reconciliation can safely retry because
-			// commitWithoutReplace never replaces an existing destination.
+	if staged {
+		if volume, err = p.commit(ctx, session, stagePath, volume, storageKey, observedHash); err != nil {
+			// Stay COMMITTING. Reconciliation can safely retry because an
+			// existing original is never replaced.
 			return fmt.Errorf("durable_commit_move_failed: %w", err)
 		}
 	}
-	if err := syncDirectory(filepath.Dir(finalPath)); err != nil {
-		return fmt.Errorf("durable_commit_sync_failed: %w", err)
-	}
-	if err := p.repository.MarkAvailable(ctx, session.ID, storageKey, observedHash); err != nil {
+	if err := p.repository.MarkAvailable(ctx, session.ID, storageKey, volume, observedHash); err != nil {
 		return err
+	}
+	if !stored {
+		p.volumes.Stored(volume, observedSize)
 	}
 
 	// The TUS sidecar is no longer authoritative after the database commit.
 	// Removing it only after MarkAvailable preserves crash recovery.
-	infoPath := filepath.Join(p.StagingDirectory(), session.ID+".info")
-	if err := os.Remove(infoPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove completed TUS sidecar: %w", err)
+	return p.removeStaged(session.ID)
+}
+
+// removeStaged deletes an upload's bytes from the staging folder, the sidecar
+// last: a crash in between leaves something CompletedTusUploads can find.
+func (p *Processor) removeStaged(id string) error {
+	path := filepath.Join(p.StagingDirectory(), id)
+	for _, name := range []string{path, path + ".info"} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove completed upload: %w", err)
+		}
 	}
 	_ = syncDirectory(p.StagingDirectory())
 	return nil
+}
+
+// commit puts a verified upload under its storage key and names the drive. A
+// drive that fails is passed over: the bytes are on the main drive already.
+// On another drive the staged bytes stay until the database knows the copy.
+func (p *Processor) commit(ctx context.Context, session Session, stagePath, volume, storageKey string, hash [32]byte) (string, error) {
+	if volume == "" {
+		volume = p.volumes.Place(session.ExpectedSize)
+	}
+	if volume != storage.Main {
+		source, err := os.Open(stagePath)
+		if err != nil {
+			return "", err
+		}
+		err = p.volumes.CopyIn(ctx, source, volume, storageKey, session.ID, hash, session.ExpectedSize, nil)
+		source.Close()
+		if err == nil {
+			return volume, nil
+		}
+		if ctx.Err() != nil {
+			return "", err
+		}
+		slog.Warn("photo drive failed; keeping the photo on the main drive", "drive", volume, "upload_id", session.ID, "error", err)
+	}
+	finalPath := filepath.Join(p.mediaRoot, filepath.FromSlash(storageKey))
+	return storage.Main, commitWithoutReplace(ctx, stagePath, finalPath, hash, session.ExpectedSize)
 }
 
 func (p *Processor) recoverQuarantine(ctx context.Context, session Session) error {
@@ -638,6 +693,41 @@ func (p *Processor) Cancel(ctx context.Context, id, ownerID string) error {
 	return p.repository.MarkCancelled(ctx, session.ID, ownerID)
 }
 
+// VerifyAgain queues an upload that failed after all its bytes arrived. The
+// caller holds the upload's tusd lock.
+func (p *Processor) VerifyAgain(ctx context.Context, id string) error {
+	queue, ok := p.repository.(interface {
+		RequeueFailed(ctx context.Context, id string) error
+	})
+	if !ok {
+		return ErrInvalidState
+	}
+	session, err := p.repository.SessionByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if session.State != StateFailed {
+		return ErrInvalidState
+	}
+	inspection, err := p.InspectTusResource(id, session.ExpectedSize)
+	if err != nil {
+		return err
+	}
+	if inspection.State != TusComplete {
+		return ErrUploadResourceInconsistent
+	}
+	return queue.RequeueFailed(ctx, id)
+}
+
+// Discard is Cancel on behalf of the owner of the upload.
+func (p *Processor) Discard(ctx context.Context, id string) error {
+	session, err := p.repository.SessionByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	return p.Cancel(ctx, id, session.OwnerID)
+}
+
 // StagedBytes opens the bytes received so far for an upload (for previews).
 func (p *Processor) StagedBytes(id string) (*os.File, int64, error) {
 	if !safeID.MatchString(id) {
@@ -658,7 +748,8 @@ func (p *Processor) StagedBytes(id string) (*os.File, int64, error) {
 // PurgeStore is the database side of permanent deletion.
 type PurgeStore interface {
 	PurgeCandidate(ctx context.Context, ownerID, assetID string, trashedBefore *time.Time) (PurgeCandidate, error)
-	ExpiredTrash(ctx context.Context, cutoff time.Time, limit int) ([]PurgeCandidate, error)
+	// ExpiredTrash lists only assets on the named drives.
+	ExpiredTrash(ctx context.Context, cutoff time.Time, drives []string, limit int) ([]PurgeCandidate, error)
 	PurgeAsset(ctx context.Context, candidate PurgeCandidate, trashedBefore *time.Time, actor string, moveBytes func() error, restoreBytes func()) error
 	AssetStorage(ctx context.Context, assetID string) (storageKey string, live bool, found bool, err error)
 }
@@ -678,11 +769,15 @@ func (p *Processor) Purge(ctx context.Context, store PurgeStore, ownerID, assetI
 	}
 	unlock := p.content.lock(contentKey(candidate.OwnerID, candidate.ContentSHA256))
 	defer unlock()
-	original, err := p.mediaPath(candidate.StorageKey)
+	original, err := p.volumes.Path(candidate.Volume, candidate.StorageKey)
 	if err != nil {
 		return err
 	}
-	holding := filepath.Join(p.mediaRoot, ".purging", candidate.ID)
+	folder, err := p.volumes.Holding(candidate.Volume)
+	if err != nil {
+		return err
+	}
+	holding := filepath.Join(folder, candidate.ID)
 	moved := false
 	moveBytes := func() error {
 		if err := os.Rename(original, holding); err != nil {
@@ -713,6 +808,9 @@ func (p *Processor) Purge(ctx context.Context, store PurgeStore, ownerID, assetI
 		return fmt.Errorf("delete purged original: %w", err)
 	}
 	_ = syncDirectory(filepath.Dir(holding))
+	if moved {
+		p.volumes.Stored(candidate.Volume, -candidate.ByteSize)
+	}
 	return nil
 }
 
@@ -738,14 +836,14 @@ func (p *Processor) removePreviews(assetID string) error {
 
 // PurgeExpiredTrash permanently deletes assets binned before cutoff.
 func (p *Processor) PurgeExpiredTrash(ctx context.Context, store PurgeStore, cutoff time.Time, limit int) (int, error) {
-	candidates, err := store.ExpiredTrash(ctx, cutoff, limit)
+	candidates, err := store.ExpiredTrash(ctx, cutoff, p.volumes.Online(), limit)
 	if err != nil {
 		return 0, err
 	}
 	purged := 0
 	for _, candidate := range candidates {
 		if err := p.Purge(ctx, store, candidate.OwnerID, candidate.ID, &cutoff, "retention"); err != nil {
-			if errors.Is(err, ErrNotFound) {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, storage.ErrDriveOffline) {
 				continue
 			}
 			return purged, err
@@ -755,71 +853,88 @@ func (p *Processor) PurgeExpiredTrash(ctx context.Context, store PurgeStore, cut
 	return purged, nil
 }
 
-// SweepPurging finishes purges interrupted by a crash: leftover bytes of a
-// tombstoned asset are deleted, and bytes of an asset whose purge never
-// committed are put back.
+// SweepPurging finishes purges interrupted by a crash on every connected
+// drive: leftover bytes of a tombstoned asset are deleted, and bytes of an
+// asset whose purge never committed are put back.
 func (p *Processor) SweepPurging(ctx context.Context, store PurgeStore) error {
-	directory := filepath.Join(p.mediaRoot, ".purging")
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !safeID.MatchString(entry.Name()) {
+	for _, volume := range p.volumes.Online() {
+		directory, err := p.volumes.Holding(volume)
+		if errors.Is(err, storage.ErrDriveOffline) {
 			continue
 		}
-		path := filepath.Join(directory, entry.Name())
-		key, live, found, err := store.AssetStorage(ctx, entry.Name())
 		if err != nil {
 			return err
 		}
-		if found && live {
-			original, err := p.mediaPath(key)
-			if err != nil {
-				return err
-			}
-			_, err = os.Stat(original)
-			if errors.Is(err, os.ErrNotExist) {
-				if err := os.MkdirAll(filepath.Dir(original), 0o700); err != nil {
-					return err
-				}
-				if err := os.Rename(path, original); err != nil {
-					return err
-				}
-				_ = syncDirectory(filepath.Dir(original))
+		entries, err := os.ReadDir(directory)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !safeID.MatchString(entry.Name()) {
 				continue
 			}
-			if err != nil {
+			if err := p.finishPurge(ctx, store, volume, filepath.Join(directory, entry.Name())); err != nil {
 				return err
 			}
 		}
-		if !live {
-			if err := p.removePreviews(entry.Name()); err != nil {
+		if len(entries) > 0 {
+			if err := syncDirectory(directory); err != nil {
 				return err
 			}
 		}
-		// Purged (or unknown, or the live asset already has its bytes).
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	}
+	return nil
+}
+
+func (p *Processor) finishPurge(ctx context.Context, store PurgeStore, volume, path string) error {
+	assetID := filepath.Base(path)
+	key, _, _, err := store.AssetStorage(ctx, assetID)
+	if err != nil {
+		return err
+	}
+	// A purge that is still running holds this lock.
+	unlock := p.keyLock(key)
+	defer unlock()
+	_, live, found, err := store.AssetStorage(ctx, assetID)
+	if err != nil {
+		return err
+	}
+	if found && live {
+		original, err := p.volumes.Path(volume, key)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stat(original)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(filepath.Dir(original), 0o700); err != nil {
+				return err
+			}
+			if err := os.Rename(path, original); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return syncDirectory(filepath.Dir(original))
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return syncDirectory(directory)
-}
-
-func (p *Processor) mediaPath(storageKey string) (string, error) {
-	if storageKey == "" || filepath.IsAbs(storageKey) {
-		return "", ErrUploadResourceInconsistent
+	if !live {
+		if err := p.removePreviews(assetID); err != nil {
+			return err
+		}
 	}
-	candidate := filepath.Join(p.mediaRoot, filepath.FromSlash(storageKey))
-	relative, err := filepath.Rel(p.mediaRoot, candidate)
-	if err != nil || relative == "." || strings.HasPrefix(relative, "..") {
-		return "", ErrUploadResourceInconsistent
+	// Purged (or unknown, or the live asset already has its bytes).
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return candidate, nil
+	return nil
 }
 
 // MediaRoot is the absolute media directory.
 func (p *Processor) MediaRoot() string { return p.mediaRoot }
+
+// Volumes is the drives originals are spread over.
+func (p *Processor) Volumes() *storage.Set { return p.volumes }

@@ -101,7 +101,8 @@ type Repository interface {
 	BeginVerification(context.Context, string) (Session, error)
 	MarkVerified(context.Context, string, [32]byte) error
 	MarkCommitting(context.Context, string, string) error
-	MarkAvailable(context.Context, string, string, [32]byte) error
+	// MarkAvailable takes the storage key and the drive that holds the bytes.
+	MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error
 	MarkQuarantineIntent(context.Context, string, [32]byte, string) error
 	MarkQuarantined(context.Context, string, [32]byte, string) error
 	MarkFailed(context.Context, string, string) error
@@ -148,6 +149,7 @@ type Asset struct {
 	ID               string
 	OwnerID          string
 	StorageKey       string
+	Volume           string
 	OriginalFilename string
 	MediaType        string
 	ByteSize         int64

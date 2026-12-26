@@ -43,6 +43,15 @@ groups:
           summary: "Upload gateway is not ready; family uploads and library access are failing"
           description: "Check `make status` and the upload-gateway logs. /readyz also fails when free space drops below PHOTO_MIN_FREE_BYTES or the media disk is read-only."
 
+      - alert: PhotoCloudDriveDisconnected
+        expr: photo_cloud_drive_connected{drive!="main"} == 0 and on() photo_cloud_gateway_ready == 1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Photo drive {{ $labels.drive }} is not connected; its photos cannot be opened"
+          description: "Check the cable and power, then the Drives page of the admin panel. New photos go to the other drives."
+
       - alert: PhotoCloudBackupStale
         expr: time() - photo_cloud_backup_last_success_timestamp_seconds > 36 * 3600
         for: 30m

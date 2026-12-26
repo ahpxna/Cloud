@@ -197,8 +197,7 @@ func prepare(root string) error {
 	return nil
 }
 
-// Refresh looks at every drive again. It returns the names of drives that came
-// back since the last look.
+// Refresh looks at every drive again.
 func (s *Set) Refresh(ctx context.Context) error {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
@@ -491,6 +490,9 @@ func (s *Set) Path(name, key string) (string, error) {
 	}
 	return join(volume.root, key)
 }
+
+// MainRoot is the media root.
+func (s *Set) MainRoot() string { return s.config.MainRoot }
 
 // Holding is the folder on a connected drive for files about to be deleted.
 func (s *Set) Holding(name string) (string, error) {
@@ -877,4 +879,17 @@ func (s *Set) Forget(ctx context.Context, name string) error {
 		return err
 	}
 	return s.Refresh(ctx)
+}
+
+// Folder is the root of a drive for a process that only reads. It fails with
+// ErrDriveOffline when the drive is not connected.
+func Folder(mainRoot, volumesRoot, name string) (string, error) {
+	if name == Main {
+		return mainRoot, nil
+	}
+	root := filepath.Join(volumesRoot, name)
+	if found, err := readMarker(root, markerFile); err != nil || found.VolumeID == "" {
+		return "", ErrDriveOffline
+	}
+	return root, nil
 }
