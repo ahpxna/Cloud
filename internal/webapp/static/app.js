@@ -401,7 +401,9 @@ function liftSheet() {
 // makeRoom lifts the sheet before the keyboard comes, or iOS moves the whole
 // page and shows what is behind the sheet.
 function makeRoom(input) {
-  if (navigator.maxTouchPoints === 0 || document.activeElement === input) return;
+  // A field can have the cursor without a keyboard, when no tap put it there.
+  const lifted = parseInt($("sheet-backdrop").style.getPropertyValue("--keyboard"), 10) > 0;
+  if (navigator.maxTouchPoints === 0 || (document.activeElement === input && lifted)) return;
   $("sheet-backdrop").style.setProperty("--keyboard", Math.round(window.innerHeight * 0.45) + "px");
   $("sheet-backdrop").classList.add("typing");
   input.scrollIntoView({ block: "center" });
