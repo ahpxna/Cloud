@@ -11,7 +11,7 @@ Con gửi một link. Ba mẹ mở link đó bằng Safari trên iPhone, rồi b
 2. **Vào mạng gia đình**: đăng nhập rồi nhận lời mời. Bước này chỉ có khi con gửi kèm lời mời.
 3. **Bật Tailscale**: mở Tailscale, đăng nhập đúng tài khoản vừa dùng, bật kết nối. iPhone hỏi thì chọn **Cho phép**. Kết nối xong, trang tự mở kho ảnh.
 4. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Tài khoản này riêng với Tailscale. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu rồi bấm **Xác nhận**.
-5. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**. Trong ứng dụng Phím tắt, bấm **Thêm phím tắt**, chạm ô trống, chọn **Dán**, rồi bấm **Thêm phím tắt**. Mã đã được chép sẵn. Quay lại Safari.
+5. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**. Trong ứng dụng Phím tắt, bấm **Thiết lập phím tắt**, chạm ô trống hai lần, chọn **Dán**, rồi bấm **Thêm phím tắt**. Mã đã được chép sẵn. Quay lại Safari.
 6. **Kết nối phím tắt**: bấm **Kết nối**. iPhone hỏi thì chọn **Cho phép**.
 7. **Đưa ra màn hình chính**: bấm nút cạnh ô địa chỉ của Safari → **Chia sẻ** → **Xem thêm** → **Thêm vào Màn hình chính**.
 
@@ -33,7 +33,7 @@ Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn gi�
 ### Gửi từ nút chia sẻ của ứng dụng Ảnh
 
 1. Mở ứng dụng Ảnh trên iPhone. Chọn một hoặc nhiều ảnh, video.
-2. Bấm nút chia sẻ. Chọn **Family Cloud**. Lần đầu iPhone hỏi, chọn **Luôn cho phép**.
+2. Bấm nút chia sẻ. Chọn **Family Cloud**. Lần đầu iPhone hỏi vài lần, cứ chọn **Luôn cho phép**.
 3. Mở lại kho ảnh → **Tải lên**. Chờ **Đã sao lưu ✓**. Thông báo của Phím tắt chưa thay cho việc kiểm tra này.
 
 Chưa có **Family Cloud**, hoặc phím tắt báo lỗi: trong kho ảnh, mở **Cài đặt** → **Cài phím tắt** rồi làm theo màn hình. Nếu iPhone hỏi, chọn **Thay thế**. Không gửi mã của mình cho người khác.

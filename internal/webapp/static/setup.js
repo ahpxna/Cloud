@@ -13,7 +13,7 @@ const setup = { step: "add", key: null, opened: false, sentAt: 0, timer: null, r
 const setupScreens = {
   add: {
     icon: "share", title: "Gửi ảnh từ nút Chia sẻ", action: "Thêm phím tắt",
-    text: "Mã đã được chép sẵn. Trong app Phím tắt: Thêm phím tắt → chạm ô trống → Dán → Thêm phím tắt. Rồi quay lại đây.",
+    text: "Mã đã được chép sẵn. Trong app Phím tắt: Thiết lập phím tắt → chạm ô trống 2 lần → Dán → Thêm phím tắt. Rồi quay lại đây.",
   },
   connect: {
     icon: "upload", title: "Kết nối phím tắt", action: "Kết nối",
@@ -25,7 +25,7 @@ const setupScreens = {
   },
   done: {
     icon: "check", title: "Đã cài xong", action: "Mở thư viện",
-    text: "Gửi ảnh: app Ảnh → chọn ảnh → Chia sẻ → " + SHORTCUT.name + ". Lần đầu iPhone hỏi thì chọn Luôn cho phép.",
+    text: "Gửi ảnh: app Ảnh → chọn ảnh → Chia sẻ → " + SHORTCUT.name + ". Lần đầu iPhone hỏi vài lần, cứ chọn Luôn cho phép.",
   },
   computer: {
     icon: "phone", title: "Mở trang này trên iPhone", action: "Mở thư viện",
