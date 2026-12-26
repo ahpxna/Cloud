@@ -14,6 +14,8 @@ Những chữ in đậm dưới đây là chữ trên giao diện.
 
 Safari và biểu tượng trên màn hình chính lưu đăng nhập riêng. Ba mẹ có thể phải đăng nhập lại khi đổi cách mở.
 
+Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, rồi làm lại bước 3 đến 5. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
+
 ## 2. Gửi ảnh và video lên
 
 ### Gửi ngay trong trang ảnh
@@ -78,10 +80,10 @@ Bỏ chọn một người trong danh sách chia sẻ hoặc người đó tự 
 ## 7. Chọn nhiều ảnh, tải về và gửi cho người khác
 
 1. Trong **Thư viện** hoặc một album, bấm **Chọn**. Chạm từng ảnh cần dùng. Có thể bấm **Chọn tất cả**. Bấm **Xong** để thoát chọn.
-2. Bấm **Chia sẻ** → **Lưu vào app Ảnh / Chia sẻ…** nếu có. Chờ chuẩn bị xong rồi bấm **Lưu / Chia sẻ**.
-3. Trong bảng của iPhone, chọn lưu về ứng dụng Ảnh hoặc chọn người, ứng dụng muốn gửi. Nếu báo quá lớn, chọn ít ảnh hơn.
-4. Muốn tải một tệp đang xem, mở **⋯** → **Tải bản gốc**. Đây là bản đã lưu trong kho ảnh.
-5. Muốn tải nhiều ảnh thành một gói, bấm **Chia sẻ** rồi chọn dòng tải có chữ ZIP. Khi chọn một ảnh, dòng đó là **Tải về dạng ZIP**. Với nhiều ảnh, dòng này có thêm số mục đã chọn.
+2. Bấm **Chia sẻ**. Chờ chuẩn bị xong. Bảng của iPhone tự hiện ra. Nếu chưa hiện, bấm **Lưu / Chia sẻ**.
+3. Trong bảng của iPhone, chọn **Lưu hình ảnh** hoặc **Lưu video** để cất vào ứng dụng Ảnh. Hoặc chọn người, ứng dụng muốn gửi. Nếu báo quá lớn, chọn ít ảnh hơn.
+4. Muốn lưu một ảnh đang xem, mở **⋯** → **Lưu vào app Ảnh**. Đây là bản gốc đã lưu trong kho ảnh.
+5. Nếu mở bằng Safari hoặc máy tính, **Chia sẻ** hiện danh sách để chọn: **Lưu vào app Ảnh / Chia sẻ…**, **Tải bản gốc** hoặc tải một gói ZIP.
 6. Muốn tải cả album, mở album → **⋯** → **Tải cả album (ZIP)**.
 
 Tải về không xoá ảnh trên kho ảnh. Một gói ZIP cần được mở ra để lấy từng tệp.
@@ -91,8 +93,8 @@ Tải về không xoá ảnh trên kho ảnh. Một gói ZIP cần được mở
 1. Mở video. Bấm **Cắt**.
 2. Kéo hai cạnh vàng để chọn đầu và cuối đoạn muốn giữ.
 3. Bấm **▶** để xem thử. Chỉnh lại nếu cần.
-4. Bấm **Lưu đoạn** → **Lưu đoạn này vào app Ảnh** nếu có. Chờ xong rồi bấm **Lưu / Chia sẻ** để mở bảng lưu của iPhone.
-5. Hoặc chọn **Tải đoạn này về** để tải đoạn đã chọn. Bấm **Huỷ** nếu không muốn cắt nữa.
+4. Bấm **Lưu đoạn**. Chờ cắt xong. Bảng của iPhone hiện ra, chọn **Lưu video**. Nếu bảng chưa hiện, bấm **Lưu / Chia sẻ**.
+5. Nếu mở bằng Safari hoặc máy tính, chọn **Lưu đoạn này vào app Ảnh** hoặc **Tải đoạn này về**. Bấm **Huỷ** nếu không muốn cắt nữa.
 
 Video gốc không thay đổi. Đoạn cắt được lấy từ bản gốc, không nén lại. Muốn có đoạn này trong kho ảnh, ba mẹ tải đoạn vừa lưu lên như video mới.
 
