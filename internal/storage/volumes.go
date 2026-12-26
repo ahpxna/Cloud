@@ -22,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"family-photo-cloud/internal/diskspace"
 )
 
 // Main is the name of the media root's drive.
@@ -282,13 +284,11 @@ func readMarker(root, name string) (marker, error) {
 }
 
 func measure(volume *Volume) error {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(volume.root, &stat); err != nil {
+	space, err := diskspace.Of(volume.root)
+	if err != nil {
 		return err
 	}
-	block := int64(stat.Bsize)
-	volume.FreeBytes = int64(stat.Bavail) * block
-	volume.UsedBytes = int64(stat.Blocks-stat.Bfree) * block
+	volume.FreeBytes, volume.UsedBytes = space.Free, space.Used
 	volume.TotalBytes = volume.UsedBytes + volume.FreeBytes
 	return nil
 }

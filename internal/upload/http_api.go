@@ -15,11 +15,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"family-photo-cloud/internal/auth"
+	"family-photo-cloud/internal/diskspace"
 	"family-photo-cloud/internal/media"
 )
 
@@ -423,11 +423,8 @@ func (api *API) create(w http.ResponseWriter, r *http.Request, principal auth.Pr
 // caller still subtracts reservations inside the repository transaction.
 func AvailableBytes(mediaRoot string) func() (int64, error) {
 	return func() (int64, error) {
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(mediaRoot, &stat); err != nil {
-			return 0, err
-		}
-		return int64(stat.Bavail) * int64(stat.Bsize), nil
+		space, err := diskspace.Of(mediaRoot)
+		return space.Free, err
 	}
 }
 

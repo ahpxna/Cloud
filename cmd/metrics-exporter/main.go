@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"family-photo-cloud/internal/diskspace"
 )
 
 type exporter struct {
@@ -279,11 +281,8 @@ func prometheusQuote(value string) string {
 }
 
 func availableBytes(path string) (int64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, err
-	}
-	return int64(stat.Bavail) * int64(stat.Bsize), nil
+	space, err := diskspace.Of(path)
+	return space.Free, err
 }
 
 func envString(name, fallback string) string {

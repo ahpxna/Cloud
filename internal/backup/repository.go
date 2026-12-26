@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"family-photo-cloud/internal/diskspace"
 )
 
 const (
@@ -161,11 +163,11 @@ func (w worker) checkDisk(file *os.File, drives map[string]photoDrive) error {
 }
 
 func locationSpace(file *os.File) (free, total int64) {
-	var stats unix.Statfs_t
-	if unix.Fstatfs(int(file.Fd()), &stats) == nil {
-		return int64(stats.Bavail) * int64(stats.Bsize), int64(stats.Blocks) * int64(stats.Bsize)
+	space, err := diskspace.OfFile(file)
+	if err != nil {
+		return 0, 0
 	}
-	return 0, 0
+	return space.Free, space.Free + space.Used
 }
 
 func (w worker) locations(ctx context.Context) ([]Location, error) {
