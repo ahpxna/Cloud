@@ -569,13 +569,13 @@ function showNewAccount(account) {
     showPassword("Đã tạo tài khoản", account.password);
     return;
   }
-  const invite = el("input", { type: "url", inputmode: "url", autocomplete: "off", placeholder: "https://login.tailscale.com/…" });
+  const invite = el("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "tskey-auth-…" });
   const problem = el("p", { class: "error", role: "alert" });
   openSheet("Đã tạo tài khoản",
     el("p", { text: "Gửi một tin nhắn có link cài, email và mật khẩu. Mật khẩu chỉ hiện một lần." }),
     adminFacts(adminFact("Email", account.email)),
     el("code", { class: "secret", text: account.password }),
-    el("label", { text: "Link mời Tailscale (nếu người này chưa ở trong mạng)" }, invite),
+    el("label", { text: "Mã vào mạng Tailscale (nếu máy này chưa ở trong mạng)" }, invite),
     problem,
     el("button", { class: "primary", onclick: () => shareInvite(invite.value.trim(), problem, account) }, "Gửi link cài đặt"));
 }

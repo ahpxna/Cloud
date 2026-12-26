@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build and sign the "Family Cloud" iOS shortcut (macOS only).
 
-The shortcut holds no address and no key: iOS asks for a setup code when it is
-added, and the web app copies that code ("https://<host> fpcu_<key>") to the
-clipboard first. One signed file therefore serves the whole family.
+The shortcut holds no address and no key. The web app runs it once with
+"ket-noi https://<host> fpcu_<key>"; it keeps that in a file on the phone
+and reads it from then on. One signed file therefore serves the whole
+family, and nobody has to paste anything.
 
     scripts/build-shortcut.py out.shortcut              # sign for sharing
     scripts/build-shortcut.py --unsigned out.shortcut   # inspect the plist
@@ -20,6 +21,14 @@ import uuid
 # Plain letters only: macOS stores accents in decomposed form, and then the web
 # app's shortcuts:// link no longer finds the shortcut by name.
 NAME = "Family Cloud"
+SETTINGS_FILE = "family-cloud.txt"
+CONNECT = "ket-noi"
+# "On My iPhone": the Shortcuts folder needs iCloud Drive, which may be off.
+ON_THIS_PHONE = {
+    "displayName": "On My iPhone",
+    "filename": "File Provider Storage",
+    "fileLocation": {"WFFileLocationType": "LocalStorage", "relativeSubpath": ""},
+}
 PLACEHOLDER = "\ufffc"
 INPUT = {"Type": "ExtensionInput"}
 REPEAT_ITEM = {"Type": "Variable", "VariableName": "Repeat Item"}
@@ -113,11 +122,20 @@ class Workflow:
         return self.add("getvalueforkey", "Dictionary Value", WFInput=attachment(value), WFDictionaryKey=key)
 
 
-def build(code=""):
+def build():
     flow = Workflow()
     photos, sent, failed = variable("Ảnh"), variable("Đã gửi"), variable("Chưa gửi")
 
-    setup = flow.add("gettext", "Text", WFTextActionText=code)
+    def remember():
+        given = flow.add("gettext", "Text", WFTextActionText=text(INPUT))
+        flow.add("documentpicker.save", WFInput=attachment(given), WFAskWhereToSave=False, WFFolder=ON_THIS_PHONE,
+                 WFFileDestinationPath=SETTINGS_FILE, WFSaveFileOverwrite=True)
+
+    name = flow.add("getitemname", "Name", WFInput=attachment(INPUT))
+    connecting = flow.match(name, "^" + CONNECT)
+    flow.when(connecting, remember)
+    setup = flow.add("documentpicker.open", "File", WFShowFilePicker=False, WFFile=ON_THIS_PHONE, WFGetFilePath=SETTINGS_FILE,
+                     WFFileErrorIfNotFound=False, SelectMultiple=False)
     server = flow.match(setup, r"https?://[^\s/]+")
     key = flow.match(setup, r"fpcu_[A-Za-z0-9_-]+")
     upload_url, bearer = text(server, "/v1/direct-uploads"), ["Bearer ", key]
@@ -175,8 +193,7 @@ def build(code=""):
         return lambda: flow.add("openurl", WFInput=text(server, "/app/#" + page))
 
     def with_input():
-        name = flow.add("getitemname", "Name", WFInput=attachment(INPUT))
-        flow.when(name, check_connection, send_shared, condition=IS, equals="ket-noi")
+        flow.when(connecting, check_connection, send_shared)
 
     def without_input():
         flow.menu(NAME, {
@@ -190,21 +207,14 @@ def build(code=""):
     # Without this iOS asks whether the last result may be passed on.
     flow.add("nothing")
 
-    questions = [] if code else [{
-        "ActionIndex": 0,
-        "Category": "Parameter",
-        "ParameterKey": "WFTextActionText",
-        "DefaultValue": "",
-        "Text": "Chạm vào ô dưới rồi chọn Dán. Mã đã được sao chép sẵn.",
-    }]
     return {
         "WFWorkflowActions": flow.actions,
         "WFWorkflowClientVersion": "4610.1",
         "WFWorkflowHasOutputFallback": False,
         "WFWorkflowHasShortcutInputVariables": True,
         "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 61440, "WFWorkflowIconStartColor": 1440408063},
-        "WFWorkflowImportQuestions": questions,
-        # Text is accepted for the connection check that the web app starts.
+        "WFWorkflowImportQuestions": [],
+        # Text is accepted for the connection that the web app starts.
         "WFWorkflowInputContentItemClasses": ["WFImageContentItem", "WFAVAssetContentItem", "WFStringContentItem"],
         "WFWorkflowMinimumClientVersion": 900,
         "WFWorkflowMinimumClientVersionString": "900",
@@ -217,11 +227,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output", type=pathlib.Path)
     parser.add_argument("--unsigned", action="store_true", help="write the plain plist, which iOS will not import")
-    parser.add_argument("--code-file", type=pathlib.Path,
-                        help="fill in this setup code instead of asking for it (testing only; the file then holds a key)")
     options = parser.parse_args()
-    code = options.code_file.read_text().strip() if options.code_file else ""
-    contents = plistlib.dumps(build(code), fmt=plistlib.FMT_BINARY)
+    contents = plistlib.dumps(build(), fmt=plistlib.FMT_BINARY)
     if options.unsigned:
         options.output.write_bytes(contents)
         return 0
