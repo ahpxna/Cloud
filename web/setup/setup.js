@@ -2,13 +2,16 @@
 
 // Opened before Tailscale is on, so it lives on a public site. It knows no
 // family: the address comes after the # of the link, which browsers never send.
-//   #h=<machine>.<tailnet>.ts.net&i=<Tailscale invite link, optional>
+//   #h=<machine>.<tailnet>.ts.net
+//   &k=<one-time Tailscale key: joins the network without an account>
+//   &i=<Tailscale invite link, for someone who has or wants an account>
 const APP_STORE = "https://apps.apple.com/app/tailscale/id1470499037";
 const STORE = "setup-step";
 
 const link = new URLSearchParams(location.hash.slice(1));
 const host = /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(link.get("h") || "") ? link.get("h") : "";
 const invite = /^https:\/\/login\.tailscale\.com\/\S+$/.test(link.get("i") || "") ? link.get("i") : "";
+const joinKey = /^tskey-auth-[A-Za-z0-9-]+$/.test(link.get("k") || "") ? link.get("k") : "";
 
 const screens = {
   install: {
@@ -21,13 +24,19 @@ const screens = {
     text: "Đăng nhập rồi bấm nhận lời mời. Nhớ tài khoản vừa dùng cho bước sau.",
     action: "Nhận lời mời", href: invite, skip: "Đã nhận rồi",
   },
+  join: {
+    title: "Vào mạng gia đình",
+    text: "Bấm nút dưới để chép mã, rồi chọn Mở. Trong Tailscale: dấu ⋯ góc trên bên phải → Use an auth key → dán mã. iPhone hỏi thì chọn Cho phép, rồi quay lại đây.",
+    action: "Chép mã và mở Tailscale", href: APP_STORE,
+  },
   connect: {
     title: "Bật Tailscale",
     text: "Bấm nút dưới, chọn Mở, đăng nhập và bật kết nối. iPhone hỏi thì chọn Cho phép. Quay lại đây, trang sẽ tự chuyển tiếp.",
     action: "Mở Tailscale", href: APP_STORE,
   },
 };
-const order = ["install", ...(invite ? ["invite"] : []), "connect"];
+const order = joinKey ? ["install", "join"] : ["install", ...(invite ? ["invite"] : []), "connect"];
+const last = order[order.length - 1];
 
 const $ = (id) => document.getElementById(id);
 let step = order.includes(sessionStorage.getItem(STORE)) ? sessionStorage.getItem(STORE) : order[0];
@@ -44,7 +53,7 @@ function draw() {
   $("go").hidden = false;
   $("skip").textContent = screen.skip || "";
   $("skip").hidden = !screen.skip;
-  $("waiting").hidden = step !== "connect";
+  $("waiting").hidden = step !== last;
 }
 
 function next() {
@@ -76,11 +85,14 @@ async function knock() {
 window.addEventListener("hashchange", () => location.reload());
 
 if (host) {
-  $("go").addEventListener("click", () => { opened = true; });
+  $("go").addEventListener("click", () => {
+    opened = true;
+    if (step === "join") navigator.clipboard.writeText(joinKey).catch(() => { $("text").textContent = "Chép mã này rồi dán vào Tailscale: " + joinKey; });
+  });
   $("skip").addEventListener("click", next);
   const back = () => {
     if (document.hidden) return;
-    if (opened && step !== "connect") next();
+    if (opened && step !== last) next();
     knock();
   };
   document.addEventListener("visibilitychange", back);

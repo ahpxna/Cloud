@@ -3,9 +3,10 @@
 // First-time setup on an iPhone, one button per screen: add the ready-made
 // shortcut, let it say hello to this server, then the Home Screen icon.
 // scripts/build-shortcut.py makes the shortcut.
-const SHORTCUT = { name: "Family Cloud", link: "https://www.icloud.com/shortcuts/de77bcc26bf644d7b82cc3bcd000d766" };
+const SHORTCUT = { name: "Family Cloud", link: "https://www.icloud.com/shortcuts/f05542283e46476fbdf18d7e0ee45455" };
 const SETUP_PAGE = "https://ahpxna.github.io/Cloud/";
 const SETUP_STORE = "family-setup";
+const JOIN_KEY = /^tskey-auth-[A-Za-z0-9-]+$/;
 const TAILNET_HOST = /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/;
 
 const setup = { step: "add", key: null, opened: false, sentAt: 0, timer: null, run: 0 };
@@ -13,11 +14,11 @@ const setup = { step: "add", key: null, opened: false, sentAt: 0, timer: null, r
 const setupScreens = {
   add: {
     icon: "share", title: "Gửi ảnh từ nút Chia sẻ", action: "Thêm phím tắt",
-    text: "Mã đã được chép sẵn. Trong app Phím tắt: Thiết lập phím tắt → chạm ô trống 2 lần → Dán → Thêm phím tắt. Rồi quay lại đây.",
+    text: "Bấm nút dưới, chọn Thêm phím tắt, rồi quay lại đây.",
   },
   connect: {
     icon: "upload", title: "Kết nối phím tắt", action: "Kết nối",
-    text: "iPhone hỏi thì chọn Cho phép.",
+    text: "iPhone hỏi thì chọn OK, rồi Luôn cho phép.",
   },
   home: {
     icon: "phone", title: "Đưa ra màn hình chính", action: "Tiếp tục",
@@ -82,7 +83,6 @@ function dropKey(id) {
 
 async function createSetupKey() {
   const run = setup.run;
-  $("setup-error").textContent = "";
   try {
     const body = await apiJSON("/v1/auth/upload-keys", "POST", { name: /iPad|Macintosh/.test(navigator.userAgent) ? "iPad" : "iPhone" });
     if (run !== setup.run) return void dropKey(body.id);
@@ -94,6 +94,14 @@ async function createSetupKey() {
   }
 }
 
+async function renewSetupKey() {
+  setup.renewing = true;
+  const old = setup.key;
+  await createSetupKey();
+  if (old && setup.key !== old) dropKey(old.id);
+  setup.renewing = false;
+}
+
 function drawSetup() {
   const screen = setupScreens[setup.step];
   $("setup-icon").replaceChildren(iconNode(screen.icon));
@@ -102,7 +110,7 @@ function drawSetup() {
   const button = $("setup-go");
   button.textContent = screen.action;
   button.href = setupLink();
-  button.classList.toggle("disabled", setup.step === "add" && !setup.key);
+  button.classList.toggle("disabled", needsCode());
   const steps = ["add", "connect", ...(navigator.standalone ? [] : ["home"]), "done"];
   $("setup-dots").hidden = !steps.includes(setup.step);
   $("setup-dots").replaceChildren(...steps.map((name) => el("span", { class: name === setup.step ? "on" : "" })));
@@ -111,10 +119,16 @@ function drawSetup() {
   $("setup-share").hidden = setup.step !== "home";
 }
 
+function needsCode() {
+  return setup.step === "connect" && !(setup.key && setup.key.code);
+}
+
 function setupLink() {
   if (setup.step === "add") return SHORTCUT.link;
   if (setup.step !== "connect") return "#library";
-  const query = { name: SHORTCUT.name, input: "text", text: "ket-noi" };
+  if (needsCode()) return "#setup";
+  // The shortcut keeps the address and key it is given here.
+  const query = { name: SHORTCUT.name, input: "text", text: "ket-noi " + setup.key.code };
   // Only Safari can be opened again from outside; the Home Screen app cannot.
   if (!navigator.standalone) query["x-success"] = location.origin + "/app/#setup/" + setup.key.id;
   return "shortcuts://x-callback-url/run-shortcut?" +
@@ -122,7 +136,7 @@ function setupLink() {
 }
 
 function tapSetup(event) {
-  if (setup.step === "add" && !setup.key) {
+  if (needsCode()) {
     event.preventDefault();
     createSetupKey();
     return;
@@ -130,9 +144,6 @@ function tapSetup(event) {
   $("setup-error").textContent = "";
   if (setup.step === "add") {
     setup.opened = true;
-    navigator.clipboard.writeText(setup.key.code).catch(() => {
-      $("setup-error").textContent = "Chưa chép được mã. Bấm lại nút Thêm phím tắt.";
-    });
     saveSetup();
   } else if (setup.step === "connect") {
     setup.sentAt = Date.now();
@@ -160,7 +171,11 @@ async function checkSetup() {
     if (run !== setup.run || setup.step !== "connect") return;
     const key = keys.find((candidate) => candidate.id === setup.key.id);
     if (key && key.last_used_at) moveSetup(navigator.standalone ? "done" : "home");
-    else if (setup.sentAt && Date.now() - setup.sentAt > 12000) $("setup-error").textContent = "Chưa kết nối được. Bấm Kết nối lần nữa, hoặc thêm lại phím tắt.";
+    else if (setup.sentAt && Date.now() - setup.sentAt > 12000) {
+      $("setup-error").textContent = "Chưa kết nối được. Bấm Kết nối lần nữa, hoặc thêm lại phím tắt.";
+      // Another tab made the key, so its secret is not here: use a new one.
+      if (needsCode() && !setup.renewing) renewSetupKey();
+    }
   } catch (error) {
     if (run === setup.run) handleError(error, $("setup-error"));
   }
@@ -183,15 +198,16 @@ async function routeAfterLogin() {
 // ---------------------------------------------------------------- invitations
 
 function inviteLink(host, invite) {
-  return SETUP_PAGE + "#h=" + host + (invite ? "&i=" + encodeURIComponent(invite) : "");
+  const field = JOIN_KEY.test(invite) ? "&k=" : "&i=";
+  return SETUP_PAGE + "#h=" + host + (invite ? field + encodeURIComponent(invite) : "");
 }
 
 // shareInvite sends the setup link, with the new account when there is one. The
 // password goes in the message and never in the link.
 async function shareInvite(invite, problem, account) {
   problem.textContent = "";
-  if (invite && !invite.startsWith("https://login.tailscale.com/")) {
-    problem.textContent = "Link mời của Tailscale bắt đầu bằng https://login.tailscale.com/";
+  if (invite && !JOIN_KEY.test(invite) && !invite.startsWith("https://login.tailscale.com/")) {
+    problem.textContent = "Mã bắt đầu bằng tskey-auth-, link mời bắt đầu bằng https://login.tailscale.com/";
     return;
   }
   const url = inviteLink(location.hostname, invite);

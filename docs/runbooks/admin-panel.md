@@ -38,8 +38,9 @@ An admin manages accounts but cannot open another person's private photos here.
 **Người dùng → Thêm người** creates the account, then **Gửi link cài đặt** sends
 one message with the setup link, the email and the password. The link leads
 through Tailscale, sign-in, the shortcut and the Home Screen icon. For someone
-who is not in the tailnet yet, first copy an invite link from the Tailscale admin
-console into the field above the button.
+whose phone is not in the tailnet yet, first put a
+[one-time join key](tailnet-family.md#join-keys-for-family-phones) in the field
+above the button; the phone then joins without a Tailscale account.
 
 ## Drives
 

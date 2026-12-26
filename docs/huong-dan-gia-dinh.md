@@ -8,18 +8,17 @@ Những chữ in đậm dưới đây là chữ trên giao diện.
 Con gửi một link. Ba mẹ mở link đó bằng Safari trên iPhone, rồi bấm nút xanh ở mỗi màn hình. Làm xong một việc thì quay lại Safari, trang tự sang bước tiếp theo.
 
 1. **Tải Tailscale**: bấm **Mở App Store**, tải ứng dụng rồi quay lại Safari.
-2. **Vào mạng gia đình**: đăng nhập rồi nhận lời mời. Bước này chỉ có khi con gửi kèm lời mời.
-3. **Bật Tailscale**: mở Tailscale, đăng nhập đúng tài khoản vừa dùng, bật kết nối. iPhone hỏi thì chọn **Cho phép**. Kết nối xong, trang tự mở kho ảnh.
-4. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Tài khoản này riêng với Tailscale. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu rồi bấm **Xác nhận**.
-5. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**. Trong ứng dụng Phím tắt, bấm **Thiết lập phím tắt**, chạm ô trống hai lần, chọn **Dán**, rồi bấm **Thêm phím tắt**. Mã đã được chép sẵn. Quay lại Safari.
-6. **Kết nối phím tắt**: bấm **Kết nối**. iPhone hỏi thì chọn **Cho phép**.
-7. **Đưa ra màn hình chính**: bấm nút cạnh ô địa chỉ của Safari → **Chia sẻ** → **Xem thêm** → **Thêm vào Màn hình chính**.
+2. **Vào mạng gia đình**: bấm **Chép mã và mở Tailscale**, chọn **Mở**. Trong Tailscale, bấm dấu **⋯** góc trên bên phải → **Use an auth key** → dán mã. iPhone hỏi thì chọn **Cho phép**. Không cần tạo tài khoản Tailscale. Quay lại Safari, trang tự mở kho ảnh.
+3. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu rồi bấm **Xác nhận**.
+4. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**, trong ứng dụng Phím tắt bấm **Thêm phím tắt** lần nữa, rồi quay lại Safari.
+5. **Kết nối phím tắt**: bấm **Kết nối**. iPhone hỏi thì chọn **OK**, rồi **Luôn cho phép**.
+6. **Đưa ra màn hình chính**: bấm nút cạnh ô địa chỉ của Safari → **Chia sẻ** → **Xem thêm** → **Thêm vào Màn hình chính**.
 
 Nhờ con mở Tailscale trên máy ba mẹ, chạm ảnh đại diện và đặt tự kết nối luôn bật cho cả Wi-Fi và mạng di động. Giữ Tailscale bật.
 
 Safari và biểu tượng trên màn hình chính lưu đăng nhập riêng. Ba mẹ có thể phải đăng nhập lại khi đổi cách mở.
 
-Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, mở kho ảnh bằng Safari, làm lại bước 7 rồi đăng nhập lại. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
+Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, mở kho ảnh bằng Safari, làm lại bước 6 rồi đăng nhập lại. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
 
 ## 2. Gửi ảnh và video lên
 
@@ -124,7 +123,7 @@ Nếu màn hình cho biết đã có bản sao lưu, dừng lượt trùng khôn
 ## 11. Khi không mở được trang
 
 1. Kiểm tra iPhone vào mạng được. Thử Wi-Fi hoặc mạng di động.
-2. Mở Tailscale. Kiểm tra vẫn kết nối bằng tài khoản con đã mời.
+2. Mở Tailscale. Kiểm tra vẫn đang kết nối.
 3. Mở lại đúng địa chỉ đầy đủ con gửi trong Safari. Địa chỉ bắt đầu bằng `https://` và kết thúc phần tên máy bằng `.ts.net`.
 4. Nếu hiện trang đăng nhập, đăng nhập lại tài khoản kho ảnh. Nếu có cảnh báo bảo mật, dừng lại và báo con.
 5. Nếu vẫn không được, gọi cho con.

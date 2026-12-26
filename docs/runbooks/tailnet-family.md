@@ -40,13 +40,13 @@ app with three free pieces:
 
 ## On each family iPhone (once)
 
-1. Create the person's account (`make create-user EMAIL=…`). If they are not in
-   the tailnet yet, create an invite link in the Tailscale console (**Users →
-   Invite**; the free plan covers six).
-2. In the web app: **Cài đặt → Mời người nhà**, paste the invite link if there
-   is one, and send the resulting link to them.
+1. Create a [one-time join key](#join-keys-for-family-phones) for the phone.
+2. In the admin panel: **Người dùng → Thêm người**, paste the key, **Gửi link cài
+   đặt**. Someone who already has an account gets the link from **Cài đặt → Mời
+   người nhà**. A Tailscale invite link (**Users → Invite**) works in the same
+   field for people who want their own Tailscale account.
 3. They open it in Safari and tap one button per screen: Tailscale from the App
-   Store, the invite, connect. Once the phone reaches the server the page opens
+   Store, then the join key, which the page has already copied. Once the phone reaches the server the page opens
    the web app by itself; after sign-in it adds the **Family Cloud** shortcut and
    checks that it works.
 4. Tailscale → profile picture → **VPN On Demand** → set Wi-Fi and Cellular to
@@ -57,18 +57,37 @@ app with three free pieces:
 iOS does not let a page switch on a VPN, sign in to Tailscale or add a shortcut
 without the person's own tap, so those taps stay.
 
+### Join keys for family phones
+
+A key is used once, for one phone. A tag keeps the phone signed in: without one
+Tailscale signs it out after 180 days and counts it as your own device.
+
+Once, in the Tailscale console → **Access controls**, add to the policy:
+
+```json
+"tagOwners": { "tag:family": ["autogroup:admin"] }
+```
+
+For each phone: **Settings → Keys → Generate auth key**, leave **Reusable** and
+**Ephemeral** off, set a short expiry, turn on **Tags** and choose `tag:family`.
+Treat the message that carries the key like a password: until it is used, anyone
+who has it can join the tailnet. The default policy lets every device reach every
+other one; limit `tag:family` to the server's port 443 if your other machines
+are in the same tailnet.
+
 The first page is `web/setup`, published by `.github/workflows/setup-page.yml`
 because a phone outside the tailnet cannot reach the server. The server address
-and the invite are in the part of the link after `#`, which is never sent to the
+and the key are in the part of the link after `#`, which is never sent to the
 site.
 
 ### Changing the shortcut
 
 `scripts/build-shortcut.py family-cloud.shortcut` builds and signs it (macOS
-only). Open the file, add it with the code left empty, then right-click it in
+only). Open the file, add it, then right-click it in
 Shortcuts → **Share → Copy iCloud Link** and put that link in `SHORTCUT.link` in
-`internal/webapp/static/setup.js`. Never share a copy that has been set up: its
-code is an upload key.
+`internal/webapp/static/setup.js`. The shortcut
+itself holds no key: **Kết nối** hands it the address and an upload key, which it
+keeps in `family-cloud.txt` under **Files → On My iPhone**.
 
 ## Two-step sign-in (optional, recommended for the operator)
 
