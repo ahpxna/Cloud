@@ -215,6 +215,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: gateway
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
     profiles: ["gateway"]
     user: "${PHOTO_UID:-1000}:${PHOTO_GID:-1000}"
     environment:

@@ -1,5 +1,7 @@
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
+# Shown in the admin panel.
+export APP_VERSION := $(shell git describe --always --dirty 2>/dev/null)
 ALL_PROFILES := --profile gateway --profile edge --profile protocol-lab --profile integrity --profile observability --profile audit --profile maintenance
 
 .PHONY: help
@@ -77,6 +79,11 @@ alert-test: ## Send a synthetic alert through Alertmanager (firing now, resolved
 create-user: ## Create an invite-only family user in the running stack
 	@test -n "$(EMAIL)" || (echo "usage: make create-user EMAIL=name@example.com [ROLE=member]"; exit 1)
 	docker compose --profile admin run --build --rm admin create-user -email "$(EMAIL)" -role "$(or $(ROLE),member)"
+
+.PHONY: set-role
+set-role: ## Choose who may open the admin panel: EMAIL=name@example.com ROLE=admin|member
+	@test -n "$(EMAIL)" -a -n "$(ROLE)" || (echo "usage: make set-role EMAIL=name@example.com ROLE=admin|member"; exit 1)
+	docker compose --profile admin run --build --rm admin set-role -email "$(EMAIL)" -role "$(ROLE)"
 
 .PHONY: list-users
 list-users: ## List accounts with state, MFA and active device count

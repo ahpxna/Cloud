@@ -79,6 +79,9 @@ type Operations struct {
 	RemoveUpload func(ctx context.Context, uploadID string) error
 	// Wake starts the background work on new items right away.
 	Wake func()
+	// CheckPassword compares a signed-in person's password. When it is wrong or
+	// tried too often, the refusal has been written.
+	CheckPassword func(w http.ResponseWriter, r *http.Request, principal auth.Principal, password string) bool
 }
 
 type Server struct {
@@ -505,8 +508,10 @@ func New(config Config) (*Server, error) {
 		extras.MatchAsset = config.Library.MatchAsset
 	}
 	uploadAPI.EnableExtras(extras)
+	var accountAPI *account.API
 	if config.Accounts != nil {
-		accountAPI, err := account.NewSecureAPI(config.Accounts, config.Tokens, config.Logger, account.SecurityConfig{
+		var err error
+		accountAPI, err = account.NewSecureAPI(config.Accounts, config.Tokens, config.Logger, account.SecurityConfig{
 			LoginThrottleHMACKey:      config.LoginThrottleHMACKey,
 			GlobalLoginRate:           config.GlobalLoginRatePerSecond,
 			GlobalLoginBurst:          config.GlobalLoginBurst,
@@ -582,7 +587,7 @@ func New(config Config) (*Server, error) {
 		readIdleTimeout:     2 * time.Minute,
 	}
 	mux.Handle(directUploadPath, directUploads)
-	if config.Admin != nil {
+	if config.Admin != nil && accountAPI != nil {
 		adminAPI, err := config.Admin(Operations{
 			Balancer: balancer,
 			VerifyAgain: func(ctx context.Context, id string) error {
@@ -605,7 +610,8 @@ func New(config Config) (*Server, error) {
 				defer unlock()
 				return processor.Discard(ctx, id)
 			},
-			Wake: notifyLibrary,
+			Wake:          notifyLibrary,
+			CheckPassword: accountAPI.CheckPassword,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("configure admin panel: %w", err)

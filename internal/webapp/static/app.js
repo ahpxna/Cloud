@@ -329,6 +329,8 @@ const problemMessages = {
   upload_not_cancellable: "Lượt tải này không dừng được.",
   clip_unsupported: "Không cắt được định dạng video này. Hãy tải cả video.",
   invalid_ids: "Có mục không hợp lệ, hoặc chọn quá nhiều mục một lúc.",
+  drive_offline: "Ổ chứa ảnh này đang không cắm. Ảnh vẫn còn, cắm lại ổ là xem được.",
+  uploads_paused: "Máy chủ đang tạm dừng nhận ảnh. Thử lại sau.",
   too_many_downloads: "Đang chuẩn bị quá nhiều lượt tải, thử lại sau một phút.",
 };
 
@@ -562,6 +564,8 @@ function setTab(tab) {
 function showLogin() {
   clearInterval(uploadsTimer);
   if (currentRoute.name === "setup") closeSetup();
+  if (currentRoute.name === "admin") leaveAdmin();
+  $("admin-open").hidden = true;
   endSelection();
   closeViewer();
   closeSheet();
@@ -594,6 +598,7 @@ function route() {
   closeSheet();
   if (picking && !(next.name === "library")) cancelPicking();
   if (currentRoute.name === "setup" && next.name !== "setup") closeSetup();
+  if (currentRoute.name === "admin") leaveAdmin();
   endSelection();
   clearInterval(uploadsTimer);
   currentRoute = next;
@@ -630,6 +635,11 @@ function route() {
       showView("settings");
       loadSettings();
       break;
+    case "admin":
+      setTab("settings");
+      showView("admin");
+      showAdmin(next.arg);
+      break;
     case "setup":
       showView("setup");
       openSetup(next.arg);
@@ -648,6 +658,35 @@ function route() {
   }
   if (tabScroll.get(next.name)) window.scrollTo(0, tabScroll.get(next.name));
   checkActivity();
+}
+
+// The admin panel's code loads only for the people who run the server.
+let adminScript = null;
+
+function showAdmin(section) {
+  adminScript ||= new Promise((resolve, reject) => {
+    const script = el("script", { src: "admin.js", onload: resolve, onerror: () => {
+      adminScript = null;
+      script.remove();
+      reject(new Error("Không mở được trang quản trị. Thử lại sau."));
+    } });
+    document.head.append(script);
+  });
+  adminScript.then(() => {
+    if (currentRoute.name === "admin" && currentRoute.arg === section) openAdmin(section);
+  }, handleError);
+}
+
+function leaveAdmin() {
+  tabScroll.delete("admin");
+  if (typeof closeAdmin === "function") closeAdmin();
+}
+
+async function refreshAdminEntry() {
+  try {
+    const response = await api("/v1/admin/session");
+    if (response.ok || response.status === 404) $("admin-open").hidden = !response.ok;
+  } catch { /* loadSettings reports what matters */ }
 }
 
 // Coming back to the page (from the Shortcut, Photos or another app) refreshes
@@ -1559,7 +1598,7 @@ async function batchAction(action, items) {
 async function trashItems(items) {
   if (!items.length) return;
   const from = chosen();
-  if (!(await askConfirm("Xoá " + plural(items.length, "mục") + "?", "Các mục sẽ nằm trong \"Đã xoá gần đây\" 30 ngày rồi mới bị xoá vĩnh viễn.", "Xoá"))) return;
+  if (!(await askConfirm("Xoá " + plural(items.length, "mục") + "?", "Các mục sẽ nằm trong \"Đã xoá gần đây\" " + trashDays() + " ngày rồi mới bị xoá vĩnh viễn.", "Xoá"))) return;
   await applyToSelection(from, items, changeAssets("trash"), {
     leaves: true, message: "Đã chuyển " + plural(items.length, "mục") + " vào Đã xoá gần đây",
   });
@@ -1678,6 +1717,7 @@ const library = {
 };
 
 let librarySummary = null;
+const trashDays = () => (librarySummary && librarySummary.trash_retention_days) || 30;
 let searchTimer = null;
 
 // ---------------------------------------------------------------- picking
@@ -2086,7 +2126,7 @@ async function openCollectionRoute({ name, arg }) {
         Object.assign(params, { month: String(now.getMonth() + 1), day: String(now.getDate()), tzoffset: String(-now.getTimezoneOffset()) });
       }
       const banner = arg === "trash"
-        ? [el("span", { text: "Các mục sẽ bị xoá vĩnh viễn sau 30 ngày kể từ lúc xoá. Gửi lại đúng ảnh đó cũng tự khôi phục." })]
+        ? [el("span", { text: "Các mục sẽ bị xoá vĩnh viễn sau " + trashDays() + " ngày kể từ lúc xoá. Gửi lại đúng ảnh đó cũng tự khôi phục." })]
         : arg === "hidden" ? [el("span", { text: "Ảnh đã ẩn không hiện trong Thư viện, album hay album chia sẻ." })] : null;
       collectionHeader({
         title: smart.title,
@@ -3444,6 +3484,7 @@ async function loadSettings({ keepOpenWork = false } = {}) {
   // another app when they come back.
   if (!keepOpenWork || ($("mfa-setup").hidden && $("mfa-codes").hidden)) refreshMFA();
   loadUsage();
+  refreshAdminEntry();
   try {
     const me = (await fetchPeople()).find((person) => person.me);
     if (me && document.activeElement !== $("display-name")) $("display-name").value = me.display_name;
@@ -3726,6 +3767,9 @@ document.addEventListener("DOMContentLoaded", () => {
     uploadFiles(files);
   });
 
+  $("admin-open").prepend(iconNode("gear"));
+  $("admin-open").append(iconNode("forward"));
+  $("admin-open").addEventListener("click", () => go("admin"));
   $("save-name").addEventListener("click", saveDisplayName);
   $("logout").addEventListener("click", logout);
   $("mfa-start").addEventListener("click", startMFA);

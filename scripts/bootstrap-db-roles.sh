@@ -126,6 +126,7 @@ GRANT SELECT, INSERT, UPDATE ON storage_volumes TO photo_cloud_gateway;
 GRANT SELECT, INSERT, DELETE ON storage_leftovers TO photo_cloud_gateway;
 GRANT SELECT, UPDATE ON server_settings TO photo_cloud_gateway;
 GRANT SELECT, INSERT ON admin_events TO photo_cloud_gateway;
+GRANT SELECT (version) ON schema_migrations TO photo_cloud_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON album_folders, albums, album_members, album_assets, album_likes, album_comments, place_labels TO photo_cloud_gateway;
 
 -- uuidv7() does not require sequence rights, but the append-only event tables

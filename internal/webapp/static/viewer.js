@@ -614,7 +614,7 @@ async function viewerRemove(item, request, message) {
 
 async function viewerBatch(action, item) {
   const question = {
-    trash: ["Xoá mục này?", "Mục này sẽ nằm trong \"Đã xoá gần đây\" 30 ngày.", "Xoá"],
+    trash: ["Xoá mục này?", "Mục này sẽ nằm trong \"Đã xoá gần đây\" " + trashDays() + " ngày.", "Xoá"],
     purge: ["Xoá vĩnh viễn mục này?", "Không thể hoàn tác.", "Xoá vĩnh viễn"],
   }[action];
   if (question && !(await askConfirm(...question))) return;

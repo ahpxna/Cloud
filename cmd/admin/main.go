@@ -22,6 +22,7 @@ const usage = `usage: admin <command> [flags]
 
 commands:
   create-user     -email EMAIL [-role member|admin]   create an invite-only account (prompts for password)
+  set-role        -email EMAIL -role member|admin     choose who may open the admin panel
   list-users                                          show accounts, state, MFA and active devices
   disable-user    -email EMAIL                        block sign-in and revoke every device
   enable-user     -email EMAIL                        allow sign-in again (devices stay revoked)
@@ -45,7 +46,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	email := flags.String("email", "", "family member email")
-	role := flags.String("role", "member", "member or admin (create-user only)")
+	role := flags.String("role", "member", "member or admin (create-user, set-role)")
 	confirm := flags.String("confirm", "", "repeat the email to confirm delete-user")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -85,6 +86,19 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(stdout, "created %s user %s (%s)\n", *role, *email, id)
+	case "set-role":
+		if *role != "member" && *role != "admin" {
+			return errors.New("-role must be member or admin")
+		}
+		repository, closePool, err := connect()
+		if err != nil {
+			return err
+		}
+		defer closePool()
+		if err := repository.SetRole(ctx, *email, *role); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s is now %s\n", *email, *role)
 	case "list-users":
 		repository, closePool, err := connect()
 		if err != nil {
