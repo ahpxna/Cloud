@@ -9,6 +9,8 @@ networks:
     internal: true
   tunnel-egress:
     name: ${COMPOSE_PROJECT_NAME:-family-photo-cloud}-tunnel-egress
+  backup-egress:
+    name: ${COMPOSE_PROJECT_NAME:-family-photo-cloud}-backup-egress
   notification-egress:
     name: ${COMPOSE_PROJECT_NAME:-family-photo-cloud}-notification-egress
   observability:
@@ -125,6 +127,61 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: ["ALL"]
+
+  backup-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backup-worker
+    hostname: backup-worker
+    user: "${PHOTO_UID:-1000}:${PHOTO_GID:-1000}"
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-photo_cloud}
+      PGUSER: photo_cloud_backup
+      PGPASSWORD: ${BACKUP_DB_PASSWORD:?set BACKUP_DB_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+      BACKUP_ALLOW_SAME_DISK: ${BACKUP_ALLOW_SAME_DISK:-false}
+    networks: [database, backup-egress]
+    depends_on:
+      db-runtime-grants:
+        condition: service_completed_successfully
+    read_only: true
+    init: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    restart: unless-stopped
+    volumes:
+      - ${PHOTO_MEDIA_HOST_ROOT:-./.data/media}:/srv/media:ro
+      - type: bind
+        source: ${PHOTO_VOLUMES_HOST_ROOT:-./.data/volumes}
+        target: /srv/volumes
+        read_only: true
+        bind:
+          create_host_path: true
+          propagation: ${PHOTO_VOLUMES_PROPAGATION:-rprivate}
+      - type: bind
+        source: ${PHOTO_BACKUP_HOST_ROOT:-./.data/backup}
+        target: /srv/backup
+        bind:
+          create_host_path: true
+          propagation: ${PHOTO_VOLUMES_PROPAGATION:-rprivate}
+      - type: bind
+        source: ${BACKUP_PASSWORD_HOST_PATH:-./.data/secrets/restic-password}
+        target: /run/secrets/restic-password
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${BACKUP_RCLONE_CONFIG_DIR:-./.data/secrets/backup-rclone}:/run/rclone
+      - ${BACKUP_WORK_DIR:-./.data/backup-work}:/backup-work
+      - ${BACKUP_STATUS_DIR:-./.data/backup-status}:/backup-status
+      - ${MANIFEST_OUTPUT_DIR:-./.data/manifests}:/manifests:ro
+      - ${MANIFEST_PUBLIC_KEYRING_HOST_PATH:-./.data/secrets/manifest-public-keyring}:/run/trust/manifest-public-keyring:ro
+      - ${AUDIT_EXPORT_DIR:-./.data/audit}:/audit:ro
 
   session-maintenance:
     build:

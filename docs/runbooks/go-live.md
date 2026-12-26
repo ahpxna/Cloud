@@ -45,14 +45,15 @@ For the ordered Linux hardware setup and Mac library move, use [ThinkCentre host
 
 ## 5. Backup and restore ([backup-restore](backup-restore.md))
 
-- [ ] Off-site restic repository with provider-side retention/immutability and
-      its own credential; `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` and
-      `MANIFEST_TRUST_FINGERPRINTS_FILE` set.
-- [ ] `make integrity-cycle`, then `make backup`, then `make restore-drill`
-      prints `PASS` with every asset rehashed and every manifest verified.
-- [ ] `sudo make install-systemd`, then enable
-      `family-photo-cloud-{integrity,backup,session-maintenance}.timer`.
-- [ ] The next morning the `PhotoCloudBackupStale` alert is quiet.
+- [ ] The admin panel shows a separate folder disk and an authorized Google Drive
+      repository. Retain the backup key and manifest fingerprints independently.
+- [ ] Run `make integrity-cycle` and start both backups from the admin panel.
+- [ ] `make restore-drill` prints `PASS` for each destination with every captured
+      original rehashed and every manifest verified.
+- [ ] Enable the backup schedule in the panel. Check both destinations the next
+      morning and confirm the `PhotoCloudBackupStale` alert is quiet.
+- [ ] On Linux, install the integrity and session maintenance timers with
+      `sudo make install-systemd`.
 
 ## 6. Access from outside the home: choose one
 

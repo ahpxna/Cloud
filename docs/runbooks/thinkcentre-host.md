@@ -214,39 +214,20 @@ is an incident: stop the stack and restore the mount before restarting it.
 
 ## 5. Freeze the Mac and move the library
 
-Use an initialized encrypted restic repository reachable by both hosts: a local
-USB repository is fastest for this move; Google Drive is described in
-[backup-restore: Google Drive](backup-restore.md#google-drive-off-site-repository).
+Use an encrypted backup destination reachable by both hosts. A local USB
+repository is fastest for this move. Follow [backup setup](backup-restore.md#set-up-both-destinations)
+to configure the folder or Google Drive destination on the Mac.
 Do not copy `.data/postgres` from arm64 to x86_64. Recovery uses `pg_dump` and
 `pg_restore`, with this repo's bootstrap/migration/grant path.
 
-For a **new USB repository**, first mount an encrypted removable disk on the
-Mac and choose absolute paths for `RESTIC_REPOSITORY` and
-`RESTIC_PASSWORD_FILE` in its `.env`. Generate a strong password into that
-protected file with mode 0600, keep an offline copy, then initialize once:
-
-```bash
-(
-  source scripts/lib/load-env.sh
-  load_dotenv .env
-  restic init
-)
-```
-
-Do not run `init` against an existing repository or replace its password.
-On Linux the USB mount path may differ: adjust only
-the repository/password paths, keeping the same repository and password.
-
-On the **Mac**, in its existing repo directory, record the current revision,
-user count and live asset count. Disable any host backup/integrity schedules
-during the move. Stop Tailscale first, then the gateway, so no phone writes more
-data and the node identity can never be active twice. PostgreSQL stays up for
-the dump:
+On the **Mac**, ask family members to pause uploads and library changes for the
+move, then let in-progress uploads finish. Pause the daily backup schedule in
+the admin panel and disable any host integrity timer. Record the current
+revision, user count, live asset count, and a sample original's SHA-256.
+Keep the gateway and PostgreSQL up for the final backup.
 
 ```bash
 git rev-parse HEAD
-docker compose --profile tailnet stop tailscale
-docker compose --profile gateway stop upload-gateway
 make list-users
 docker compose exec -T postgres psql -U photo_cloud -d photo_cloud -At -c 'SELECT count(*) FROM assets WHERE deleted_at IS NULL'
 make integrity-cycle
@@ -268,35 +249,35 @@ absolute path outside the repository and restore stage, then run:
 ```
 
 Keep an offline copy. For an existing repository retain its independently
-trusted fingerprints. Continue on the stopped Mac:
+trusted fingerprints. Export audit evidence, then start a manual backup in the
+admin panel and wait for it to succeed.
 
 ```bash
 docker compose --profile audit build audit-export
 make audit-export
-make backup
-# Load the same protected .env for direct restic commands (no eval):
-(
-  source scripts/lib/load-env.sh
-  load_dotenv .env
-  restic snapshots --tag family-photo-cloud
-  read -r -p 'Snapshot ID just created: ' RESTORE_SNAPSHOT
-  export RESTORE_SNAPSHOT
-  make restore-drill
-)
+```
+
+Stop Tailscale, the gateway, and the worker. Run a drill for the latest completed
+snapshot on the chosen destination. Add `RESTORE_FOLDER_LOCATION` for a named
+folder, or set `RESTORE_DESTINATION=gdrive` for Google Drive. Record the snapshot
+ID from the drill report, then stop the rest of the Mac stack.
+
+```bash
+docker compose --profile tailnet stop tailscale
+docker compose --profile gateway stop upload-gateway backup-worker
+RESTORE_DESTINATION=folder RESTORE_SNAPSHOT=latest make restore-drill
 docker compose --profile gateway --profile tailnet down
 ```
 
 Use the repo's configured DB/user if changed from `photo_cloud`. Do not run
 `tailnet-up` on the Mac again during or after the move. Keep its stopped disk
 intact until the ThinkCentre is proven; never operate both with the same node
-state. `backup` restarts a gateway only if it was running when backup began.
+state.
 
-The restic snapshot contains the dump, **all media** (including staging,
-quarantine and originals), manifests, audit exports and public keyring. It
-does **not** contain `.env`, the private signing key, standalone public key,
-trust fingerprint file, or `.data/tailscale`. Make a separate protected recovery
-kit on an encrypted removable disk, after the Mac is stopped. Never put these
-files in Git or send them through chat. Keep the independent fingerprint file
+The restic snapshot contains the dump, live originals, manifests, audit exports,
+and public keyring. After stopping the Mac, make a separate protected recovery
+kit on an encrypted removable disk for the application's secrets, signing keys,
+trust fingerprints, and Tailscale state. Keep the independent fingerprint file
 outside restic and outside the restore staging directory.
 
 Transfer over **SSH on the LAN**, after checking the server's SSH host-key
@@ -327,7 +308,7 @@ plus stopped Tailscale state; it does not copy PostgreSQL:
   cp .env "$TRANSFER_DIR/.env.reference"
   cp "${MANIFEST_KEY_HOST_PATH:-.data/secrets/manifest-ed25519.pem}" "$TRANSFER_DIR/signing-private.pem"
   cp "${MANIFEST_PUBLIC_KEY_HOST_PATH:-.data/secrets/manifest-ed25519-public.pem}" "$TRANSFER_DIR/signing-public.pem"
-  cp "${RESTIC_PASSWORD_FILE:?set RESTIC_PASSWORD_FILE}" "$TRANSFER_DIR/restic-password"
+  cp "${BACKUP_PASSWORD_HOST_PATH:-.data/secrets/restic-password}" "$TRANSFER_DIR/restic-password"
   cp "${MANIFEST_TRUST_FINGERPRINTS_FILE:?set MANIFEST_TRUST_FINGERPRINTS_FILE}" "$TRANSFER_DIR/manifest-trust.sha256"
   cp -R .data/tailscale "$TRANSFER_DIR/tailscale"
   chmod -R u+rwX,go-rwx "$TRANSFER_DIR"
@@ -356,10 +337,12 @@ of the stopped Mac's `.data/tailscale` into `/opt/family-photo-cloud/.data/tails
 Keep state owned by `PHOTO_UID:PHOTO_GID`, directory mode 0700 and private key
 mode 0600. Leave the **public-keyring destination empty**: restore-live restores
 it from restic and checks it against the separately transferred fingerprints.
-Put `RESTIC_PASSWORD_FILE` and `MANIFEST_TRUST_FINGERPRINTS_FILE` at their new
-protected absolute paths, outside the restore stage. Set the same
-`RESTIC_REPOSITORY` and the recorded `RESTORE_SNAPSHOT` ID in `.env`. For the
-default signing paths and protected credential paths under `.data/secrets`:
+Set `BACKUP_PASSWORD_HOST_PATH` and `MANIFEST_TRUST_FINGERPRINTS_FILE` to protected
+paths outside the restore stage. For a USB repository, set
+`PHOTO_BACKUP_HOST_ROOT` to the ThinkCentre mount or its configured parent and
+choose the same `RESTORE_FOLDER_LOCATION`. For Google Drive, connect the same
+remote on the ThinkCentre and select `RESTORE_DESTINATION=gdrive`. Set the
+recorded `RESTORE_SNAPSHOT` ID in `.env`. With the default signing paths:
 
 ```bash
 (
@@ -369,7 +352,7 @@ default signing paths and protected credential paths under `.data/secrets`:
   sudo install -d -o "$PHOTO_UID" -g "$PHOTO_GID" -m 0700 .data/secrets
   sudo install -o "$PHOTO_UID" -g "$PHOTO_GID" -m 0600 .migration-secrets/signing-private.pem "${MANIFEST_KEY_HOST_PATH:-.data/secrets/manifest-ed25519.pem}"
   sudo install -o "$PHOTO_UID" -g "$PHOTO_GID" -m 0600 .migration-secrets/signing-public.pem "${MANIFEST_PUBLIC_KEY_HOST_PATH:-.data/secrets/manifest-ed25519-public.pem}"
-  sudo install -m 0600 .migration-secrets/restic-password "${RESTIC_PASSWORD_FILE:?set destination path}"
+  sudo install -o "$PHOTO_UID" -g "$PHOTO_GID" -m 0600 .migration-secrets/restic-password "${BACKUP_PASSWORD_HOST_PATH:-.data/secrets/restic-password}"
   sudo install -m 0600 .migration-secrets/manifest-trust.sha256 "${MANIFEST_TRUST_FINGERPRINTS_FILE:?set destination path}"
   test ! -e .data/tailscale
   sudo cp -R .migration-secrets/tailscale .data/tailscale
@@ -379,9 +362,9 @@ default signing paths and protected credential paths under `.data/secrets`:
 )
 ```
 
-Create protected parent directories first for any custom paths. `sudo install`
-leaves the restic password/trust files root-owned: run restores, backups and
-drills with `sudo make` on this host. After restore and phone checks pass,
+Create protected parent directories first for any custom paths. The worker
+reads the password as `PHOTO_UID:PHOTO_GID`. Run restores and drills with
+`sudo make` when the trust file is root-owned. After restore and phone checks pass,
 delete the ThinkCentre's temporary copies with
 `sudo rm -rf -- /opt/family-photo-cloud/.migration-secrets`; keep only the
 intended runtime files and offline recovery kit. Never restart the Mac node.
@@ -488,22 +471,22 @@ a direct path. See [Tailscale's connection types](https://tailscale.com/docs/ref
 
 ## 7. Off-site backups and schedules
 
-Complete [Google Drive setup and first backup/drill](backup-restore.md#google-drive-off-site-repository)
-before enabling timers. Keep the restic password and manifest fingerprints
-offline too. Then:
+Enable the backup schedule in the admin panel after completing
+[destination setup and the first restore drill](backup-restore.md#set-up-both-destinations).
+Keep the restic password and manifest fingerprints offline. Install the host
+timers for integrity checks and session maintenance:
 
 ```bash
 sudo make install-systemd
-sudo systemctl enable --now family-photo-cloud-integrity.timer family-photo-cloud-backup.timer family-photo-cloud-session-maintenance.timer
+sudo systemctl enable --now family-photo-cloud-integrity.timer family-photo-cloud-session-maintenance.timer
 systemctl list-timers 'family-photo-cloud-*'
-systemctl status family-photo-cloud-backup.timer
-sudo journalctl -u family-photo-cloud-backup.service -u family-photo-cloud-integrity.service -u family-photo-cloud-session-maintenance.service --since yesterday
+sudo journalctl -u family-photo-cloud-integrity.service -u family-photo-cloud-session-maintenance.service --since yesterday
 ```
 
-Schedules use host local time: backup daily 02:10 (+0–15 min), integrity Sunday
-03:20 (+0–20 min), session maintenance daily 04:10 (+0–15 min). Backup and
-integrity share a lock; an overlap fails rather than producing mixed evidence.
-Review failures the next morning, especially after large initial uploads.
+The backup worker defaults to 03:30 daily in the configured `TZ`. The timers
+use host local time for integrity on Sunday at 03:20 (+0–20 min) and session
+maintenance daily at 04:10 (+0–15 min). Review backup failures in the admin panel,
+especially after large initial uploads.
 
 ## 8. Day 2 and parent handoff
 

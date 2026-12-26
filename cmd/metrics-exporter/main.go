@@ -26,8 +26,7 @@ type exporter struct {
 	// gatewayReadyURL, when set, is probed on every scrape so an outage of the
 	// upload gateway itself raises an alert, not only an exporter outage.
 	gatewayReadyURL string
-	// backupStatusFile, when set, holds the Unix time of the last backup that
-	// restic wrote and checked. The host-side backup script maintains it.
+	// backupStatusFile holds the Unix time of the newest successful backup.
 	backupStatusFile string
 	httpClient       *http.Client
 }
@@ -232,7 +231,7 @@ func (e *exporter) gatewayReady(ctx context.Context) bool {
 	return response.StatusCode == http.StatusOK
 }
 
-// lastBackupSuccess reads the status file written by scripts/backup-restic.sh.
+// lastBackupSuccess reads the status file written by the backup worker.
 // A missing, unreadable or malformed file reports 0 so the staleness alert
 // fires instead of the metric silently disappearing.
 func lastBackupSuccess(path string) int64 {
