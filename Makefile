@@ -195,8 +195,15 @@ ios-parse: ## Parse the iOS/Share Extension scaffold without full Xcode
 	ruby -e 'require "yaml"; YAML.load_file("ios/project.yml")'
 
 .PHONY: host-preflight
-host-preflight: ## Read-only Linux/media-disk readiness check for the host
-	bash scripts/host-preflight.sh
+host-preflight: ## Check Linux media, drive mounts and service write access
+	bash scripts/host-preflight.sh $(PREFLIGHT_ARGS)
+
+.PHONY: add-drive drives-status
+add-drive: ## Add or remove an optional photo or backup drive (Linux, sudo)
+	bash scripts/add-drive.sh $(DRIVE_ARGS)
+
+drives-status: ## Show on-disk release status for configured photo drives (Linux, sudo)
+	bash scripts/add-drive.sh --status
 
 .PHONY: ios-test
 ios-test: ## Generate the iOS project and run simulator XCTest (requires full Xcode + XcodeGen)
