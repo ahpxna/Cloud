@@ -3,7 +3,7 @@
 // First-time setup on an iPhone, one button per screen: add the ready-made
 // shortcut, let it say hello to this server, then the Home Screen icon.
 // scripts/build-shortcut.py makes the shortcut.
-const SHORTCUT = { name: "Family Cloud", link: "https://www.icloud.com/shortcuts/de77bcc26bf644d7b82cc3bcd000d766" };
+const SHORTCUT = { name: "Family Cloud", link: "https://www.icloud.com/shortcuts/f05542283e46476fbdf18d7e0ee45455" };
 const SETUP_PAGE = "https://ahpxna.github.io/Cloud/";
 const SETUP_STORE = "family-setup";
 const JOIN_KEY = /^tskey-auth-[A-Za-z0-9-]+$/;
