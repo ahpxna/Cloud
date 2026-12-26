@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/gen2brain/h265 v0.3.4
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/tus/tusd/v2 v2.10.1
 	golang.org/x/crypto v0.57.0
