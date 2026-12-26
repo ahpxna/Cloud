@@ -601,6 +601,7 @@ func (api *API) summary(w http.ResponseWriter, r *http.Request, principal auth.P
 		"counts":               counts,
 		"covers":               coverURLs,
 		"usage":                usageResponse,
+		"admin_reset_at":       usage.AdminResetAt,
 		"trash_retention_days": int(api.trashRetention() / (24 * time.Hour)),
 		"sorts":                SortNames,
 	})

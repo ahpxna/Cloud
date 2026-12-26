@@ -15,6 +15,7 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrRefreshReplay      = errors.New("refresh token replay detected")
 	ErrMFARequired        = errors.New("mfa is required")
+	ErrPasswordChanged    = errors.New("password changed")
 )
 
 type User struct {
@@ -49,6 +50,7 @@ type Repository interface {
 	ListDeviceSessions(context.Context, string) ([]DeviceSession, error)
 	RevokeDeviceSession(context.Context, string, string) error
 	SessionActive(context.Context, string, string) (bool, error)
+	ChangePassword(ctx context.Context, userID, sessionID, currentHash, newHash string) error
 }
 
 // LoginThrottleRepository persists identity throttling independently of the
@@ -354,6 +356,44 @@ func (r *PostgresRepository) RevokeDeviceSession(ctx context.Context, userID, se
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, now()), last_used_at = now() WHERE device_session_id = $1::uuid`, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PostgresRepository) ChangePassword(ctx context.Context, userID, sessionID, currentHash, newHash string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockUserTransaction(ctx, tx, userID); err != nil {
+		return err
+	}
+	command, err := tx.Exec(ctx, `UPDATE users SET password_hash = $3
+        WHERE id = $1::uuid AND password_hash = $2 AND state = 'active' AND deleted_at IS NULL`, userID, currentHash, newHash)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() != 1 {
+		return ErrPasswordChanged
+	}
+	var currentDeviceID string
+	if err := tx.QueryRow(ctx, `SELECT device.id::text FROM device_sessions AS device
+        WHERE device.user_id = $1::uuid AND device.revoked_at IS NULL AND device.expires_at > now() AND `+libraryDeviceMatch+`
+        FOR UPDATE`, userID, sessionID).Scan(&currentDeviceID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidCredentials
+		}
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE device_sessions SET revoked_at = COALESCE(revoked_at, now()), last_used_at = now()
+        WHERE user_id = $1::uuid AND id <> $2::uuid AND revoked_at IS NULL`, userID, currentDeviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE user_sessions AS generation SET revoked_at = COALESCE(generation.revoked_at, now()), last_used_at = now()
+        FROM device_sessions AS device WHERE generation.device_session_id = device.id AND device.user_id = $1::uuid
+        AND device.id <> $2::uuid AND generation.revoked_at IS NULL`, userID, currentDeviceID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -189,6 +189,8 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		api.refresh(w, r)
 	case r.URL.Path == "/v1/auth/logout" && r.Method == http.MethodPost:
 		api.logout(w, r)
+	case r.URL.Path == "/v1/auth/password" && r.Method == http.MethodPost:
+		api.changePassword(w, r)
 	case r.URL.Path == "/v1/auth/mfa" && r.Method == http.MethodGet:
 		api.mfaStatus(w, r)
 	case r.URL.Path == "/v1/auth/mfa/enroll" && r.Method == http.MethodPost:
@@ -215,6 +217,83 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, POST, DELETE")
 		accountProblem(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	}
+}
+
+func (api *API) changePassword(w http.ResponseWriter, r *http.Request) {
+	principal, ok := api.authenticateAccess(w, r)
+	if !ok {
+		return
+	}
+	if api.mfaRepo == nil {
+		accountProblem(w, http.StatusServiceUnavailable, "authentication_unavailable", "authentication is temporarily unavailable")
+		return
+	}
+	var request struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if !decodeAccountJSON(w, r, &request) {
+		return
+	}
+	if len(request.CurrentPassword) == 0 || len(request.CurrentPassword) > 1024 {
+		accountProblem(w, http.StatusUnauthorized, "recent_auth_required", "current password is incorrect")
+		return
+	}
+	user, err := api.mfaRepo.MFAUserByID(r.Context(), principal.UserID)
+	if err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			accountProblem(w, http.StatusUnauthorized, "unauthorized", "valid access token required")
+			return
+		}
+		api.logger.Error("lookup account for password change", "user_id", principal.UserID, "error", err)
+		accountProblem(w, http.StatusServiceUnavailable, "authentication_unavailable", "authentication is temporarily unavailable")
+		return
+	}
+	// Share MFA enrollment's password re-authentication budget.
+	if !api.allowSensitiveMFAAction(w, r, principal.UserID, "enroll") {
+		return
+	}
+	select {
+	case api.passwordGate <- struct{}{}:
+		defer func() { <-api.passwordGate }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		accountProblem(w, http.StatusTooManyRequests, "password_busy", "try again shortly")
+		return
+	}
+	valid, err := VerifyPassword(user.PasswordHash, request.CurrentPassword)
+	if err != nil || !valid {
+		accountProblem(w, http.StatusUnauthorized, "recent_auth_required", "current password is incorrect")
+		return
+	}
+	if request.NewPassword == request.CurrentPassword {
+		accountProblem(w, http.StatusUnprocessableEntity, "password_unchanged", "new password must differ from current password")
+		return
+	}
+	if err := validatePassword(request.NewPassword); err != nil {
+		accountProblem(w, http.StatusUnprocessableEntity, "invalid_password", err.Error())
+		return
+	}
+	newHash, err := HashPassword(request.NewPassword)
+	if err != nil {
+		api.logger.Error("hash new password", "user_id", user.ID, "error", err)
+		accountProblem(w, http.StatusServiceUnavailable, "authentication_unavailable", "authentication is temporarily unavailable")
+		return
+	}
+	if err := api.repository.ChangePassword(r.Context(), user.ID, principal.SessionID, user.PasswordHash, newHash); err != nil {
+		switch {
+		case errors.Is(err, ErrPasswordChanged):
+			accountProblem(w, http.StatusConflict, "password_changed", "password has changed; try again")
+		case errors.Is(err, ErrInvalidCredentials):
+			accountProblem(w, http.StatusUnauthorized, "unauthorized", "valid access token required")
+		default:
+			api.logger.Error("change password", "user_id", user.ID, "error", err)
+			accountProblem(w, http.StatusServiceUnavailable, "authentication_unavailable", "authentication is temporarily unavailable")
+		}
+		return
+	}
+	api.clearSensitiveMFAAction(r.Context(), principal.UserID, "enroll")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (api *API) listSessions(w http.ResponseWriter, r *http.Request) {

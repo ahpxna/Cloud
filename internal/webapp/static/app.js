@@ -248,8 +248,10 @@ async function api(path, options = {}) {
   const token = await accessToken();
   const headers = { ...(options.headers || {}), Authorization: "Bearer " + token };
   const response = await fetch(path, { ...options, headers });
-  // These two answer 401 to a mistyped password, not to an ended sign-in.
-  if (response.status === 401 && !path.startsWith("/v1/auth/library-lock") && path !== "/v1/admin/unlock") {
+  // Password re-authentication can answer 401 without ending the sign-in.
+  const passwordRejected = response.status === 401 && path === "/v1/auth/password" &&
+    (await response.clone().json().catch(() => null))?.code === "recent_auth_required";
+  if (response.status === 401 && !passwordRejected && !path.startsWith("/v1/auth/library-lock") && path !== "/v1/admin/unlock") {
     credentials.clear();
     throw new SignedOut();
   }
@@ -1672,6 +1674,7 @@ const library = {
   async updateCount(kept = null) {
     try {
       const summary = await apiJSON("/v1/library/summary");
+      showAdminResetNotice(summary.admin_reset_at);
       const { photos, videos } = summary.counts;
       librarySummary = summary;
       const changed = this.total !== null && this.total !== photos + videos;
@@ -1833,6 +1836,7 @@ async function loadAlbumsTab() {
   $("albums-error").textContent = "";
   try {
     const [albums, summary] = await Promise.all([fetchAlbums(), apiJSON("/v1/library/summary")]);
+    showAdminResetNotice(summary.admin_reset_at);
     librarySummary = summary;
     const mine = albums.albums.filter((album) => album.is_owner && !album.folder_id);
     const folders = albums.folders.filter((folder) => !folder.parent_id);
@@ -2014,6 +2018,14 @@ const collectionView = {
   folder: null,
   place: null,
 };
+
+function showAdminResetNotice(adminResetAt) {
+  const notice = $("admin-reset-notice");
+  notice.textContent = adminResetAt
+    ? `Quản trị viên đã đặt lại mật khẩu hoặc mã 2 lớp của bạn lúc ${new Date(adminResetAt).toLocaleString("vi-VN")}. Nếu bạn không nhờ, hãy đổi mật khẩu và hỏi lại quản trị viên.`
+    : "";
+  notice.hidden = !adminResetAt;
+}
 
 function collectionHeader({ title, subtitle = "", back = "Album", add = false, select = true, more = null, banner = null }) {
   $("collection-title").textContent = title;
@@ -3511,6 +3523,7 @@ async function loadUsage() {
   $("usage-error").textContent = "";
   try {
     const summary = await apiJSON("/v1/library/summary");
+    showAdminResetNotice(summary.admin_reset_at);
     const usage = summary.usage;
     const used = usage.photo_bytes + usage.video_bytes + (usage.trash_bytes || 0);
     const capacity = usage.quota_bytes || used + (usage.disk_free_bytes || 0) || 1;
@@ -3615,6 +3628,12 @@ async function mfaProblemText(response) {
     return (
       {
         recent_auth_required: "Mật khẩu không đúng.",
+        invalid_password: "Mật khẩu mới phải dài từ 12 đến 1024 byte UTF-8.",
+        password_unchanged: "Mật khẩu mới phải khác mật khẩu hiện tại.",
+        password_changed: "Mật khẩu đã thay đổi. Hãy thử lại với mật khẩu hiện tại.",
+        authentication_unavailable: "Máy chủ tạm thời không thể xác thực. Thử lại sau.",
+        mfa_unavailable: "Máy chủ tạm thời không thể xác thực. Thử lại sau.",
+        invalid_json: "Yêu cầu không hợp lệ.",
         invalid_mfa_code: "Mã không đúng. Dùng mã đang hiện trong app Mật khẩu.",
         mfa_already_enabled: "Xác thực 2 bước đã được bật.",
         mfa_enrollment_missing: "Hãy bấm 'Bắt đầu bật' lại.",
@@ -3622,6 +3641,36 @@ async function mfaProblemText(response) {
     );
   } catch {
     return "Lỗi " + response.status;
+  }
+}
+
+async function changePassword(event) {
+  event.preventDefault();
+  const errorTarget = $("password-error");
+  const status = $("password-status");
+  const button = $("password-change");
+  if (button.disabled) return;
+  errorTarget.textContent = "";
+  status.textContent = "";
+  const currentPassword = $("password-current").value;
+  const newPassword = $("password-new").value;
+  if (!currentPassword || !newPassword) {
+    errorTarget.textContent = "Hãy nhập mật khẩu hiện tại và mật khẩu mới.";
+    return;
+  }
+  if (newPassword !== $("password-repeat").value) {
+    errorTarget.textContent = "Hai mật khẩu mới không khớp.";
+    return;
+  }
+  button.disabled = true;
+  try {
+    await postMFA("/v1/auth/password", { current_password: currentPassword, new_password: newPassword });
+    $("password-form").reset();
+    status.textContent = "Đã đổi mật khẩu. Các thiết bị khác đã bị đăng xuất.";
+  } catch (error) {
+    handleError(error, errorTarget);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -3698,6 +3747,7 @@ function useClearStatusBar() {
 
 document.addEventListener("DOMContentLoaded", () => {
   useClearStatusBar();
+  $("password-form").addEventListener("submit", changePassword);
   // Places in the grid are restored by route(), not by the browser.
   history.scrollRestoration = "manual";
   applyGridColumns();

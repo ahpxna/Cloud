@@ -99,7 +99,7 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM photo_cloud_gateway, photo_clo
 -- reads. upload_events remains append-only at the privilege layer as well as by
 -- trigger: the gateway can insert events but cannot update or delete them.
 GRANT SELECT ON users TO photo_cloud_gateway;
-GRANT UPDATE (auth_epoch, display_name, library_lock_enabled) ON users TO photo_cloud_gateway;
+GRANT UPDATE (auth_epoch, display_name, library_lock_enabled, password_hash) ON users TO photo_cloud_gateway;
 GRANT SELECT, INSERT ON device_sessions TO photo_cloud_gateway;
 GRANT UPDATE (last_used_at, expires_at, revoked_at, library_unlocked_until, library_lock_version) ON device_sessions TO photo_cloud_gateway;
 GRANT SELECT, INSERT, UPDATE ON user_sessions TO photo_cloud_gateway;
@@ -139,7 +139,7 @@ GRANT USAGE, SELECT ON SEQUENCE upload_events_sequence_id_seq, asset_events_sequ
 -- cannot mutate upload/integrity/audit history.
 GRANT INSERT ON users TO photo_cloud_admin;
 GRANT SELECT (id, email, display_name, role, state, quota_bytes, auth_epoch, created_at, deleted_at) ON users TO photo_cloud_admin;
-GRANT UPDATE (password_hash, role, state, quota_bytes, auth_epoch, updated_at, deleted_at) ON users TO photo_cloud_admin;
+GRANT UPDATE (password_hash, role, state, quota_bytes, auth_epoch, updated_at, deleted_at, admin_reset_at) ON users TO photo_cloud_admin;
 GRANT SELECT (id, user_id, revoked_at, expires_at) ON device_sessions TO photo_cloud_admin;
 GRANT UPDATE (revoked_at, last_used_at) ON device_sessions TO photo_cloud_admin;
 GRANT SELECT (device_session_id, revoked_at) ON user_sessions TO photo_cloud_admin;
@@ -213,6 +213,9 @@ BEGIN
   END IF;
   IF has_column_privilege('photo_cloud_admin', 'device_sessions', 'library_lock_version', 'UPDATE') THEN
     RAISE EXCEPTION 'library lock column privileges are incorrect';
+  END IF;
+  IF NOT has_column_privilege('photo_cloud_gateway', 'users', 'password_hash', 'UPDATE') THEN
+    RAISE EXCEPTION 'gateway cannot change user passwords';
   END IF;
   IF has_table_privilege('photo_cloud_gateway', 'assets', 'DELETE')
      OR has_column_privilege('photo_cloud_gateway', 'assets', 'content_sha256', 'UPDATE')

@@ -139,6 +139,15 @@ show-backup-key: ## Display the restic password for offline safekeeping
 	  key="$${BACKUP_PASSWORD_HOST_PATH:-./.data/secrets/restic-password}"; \
 	  test -s "$$key" && echo "Keep a copy of this key elsewhere; every backup requires it." && cat "$$key"
 
+.PHONY: recovery-kit
+recovery-kit: ## Create or refresh the encrypted recovery kit (ARGS="--quiet" skips confirmation)
+	bash scripts/recovery-kit.sh create $(ARGS)
+
+.PHONY: recovery-kit-open
+recovery-kit-open: ## Open and verify a recovery kit using the recovery code file
+	@test -n "$(KIT)" -a -n "$(CODE_FILE)" -a -n "$(OUTPUT)" || (echo "usage: make recovery-kit-open KIT=/path/to/recovery-kit.enc CODE_FILE=/path/to/code OUTPUT=/path/to/empty-directory"; exit 1)
+	bash scripts/recovery-kit.sh open "$(KIT)" "$(CODE_FILE)" "$(OUTPUT)"
+
 .PHONY: restore-drill
 restore-drill: env ## Restore a snapshot into isolation and re-hash all originals
 	bash scripts/restore-drill.sh $(RESTORE_ARGS)
