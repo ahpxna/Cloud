@@ -9,8 +9,8 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/tus/tusd/v2 v2.10.1
 	golang.org/x/crypto v0.57.0
-	golang.org/x/sys v0.48.0
-	golang.org/x/term v0.46.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	rsc.io/qr v0.2.0
 )
 
