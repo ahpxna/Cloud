@@ -727,13 +727,15 @@ func (s *Set) Adopt(ctx context.Context, name, newID string) error {
 	if err := s.Refresh(ctx); err != nil {
 		return err
 	}
-	index := slices.IndexFunc(s.Detected(), func(item Detected) bool { return item.Name == name })
+	detected := s.Detected()
+	index := slices.IndexFunc(detected, func(item Detected) bool { return item.Name == name })
 	if index < 0 {
 		return ErrUnknownDrive
 	}
-	if problem := s.Detected()[index].Problem; problem != "" {
+	if problem := detected[index].Problem; problem != "" {
 		return &ProblemError{Problem: problem}
 	}
+	name = detected[index].Name // as the folder is called, not as it was asked for
 	root := s.root(name)
 	id := newID
 	// A drive from an earlier installation keeps its identity.

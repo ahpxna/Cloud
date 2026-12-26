@@ -186,20 +186,26 @@ function inviteLink(host, invite) {
   return SETUP_PAGE + "#h=" + host + (invite ? "&i=" + encodeURIComponent(invite) : "");
 }
 
-async function sendInvite() {
-  const invite = $("invite-link").value.trim();
-  $("invite-error").textContent = "";
+// shareInvite sends the setup link, with the new account when there is one. The
+// password goes in the message and never in the link.
+async function shareInvite(invite, problem, account) {
+  problem.textContent = "";
   if (invite && !invite.startsWith("https://login.tailscale.com/")) {
-    $("invite-error").textContent = "Link mời của Tailscale bắt đầu bằng https://login.tailscale.com/";
+    problem.textContent = "Link mời của Tailscale bắt đầu bằng https://login.tailscale.com/";
     return;
   }
   const url = inviteLink(location.hostname, invite);
+  let text = "Bấm link này trên iPhone để cài kho ảnh gia đình.";
+  if (account) text += "\nEmail: " + account.email + "\nMật khẩu: " + account.password;
   if (navigator.share) {
-    await navigator.share({ text: "Bấm link này trên iPhone để cài kho ảnh gia đình.", url }).catch(() => null);
+    await navigator.share({ text, url }).catch(() => null);
     return;
   }
-  await navigator.clipboard.writeText(url).then(() => toast("Đã chép link mời"), () => ($("invite-error").textContent = url));
+  const message = account ? text + "\n" + url : url;
+  await navigator.clipboard.writeText(message).then(() => toast("Đã chép"), () => (problem.textContent = message));
 }
+
+const sendInvite = () => shareInvite($("invite-link").value.trim(), $("invite-error"));
 
 document.addEventListener("DOMContentLoaded", () => {
   $("setup-go").addEventListener("click", tapSetup);

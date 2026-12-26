@@ -560,7 +560,24 @@ async function addPerson(button) {
   const email = await askText("Thêm người", "Email dùng để đăng nhập", "", "ten@example.com");
   if (!email) return;
   const made = await adminDo(button, () => adminChange("people", "POST", { email, role: "member" }));
-  if (made) showPassword("Đã tạo tài khoản", made.password);
+  if (made) showNewAccount({ email, password: made.password });
+}
+
+// showNewAccount hands over everything a new phone needs in one message.
+function showNewAccount(account) {
+  if (!TAILNET_HOST.test(location.hostname)) {
+    showPassword("Đã tạo tài khoản", account.password);
+    return;
+  }
+  const invite = el("input", { type: "url", inputmode: "url", autocomplete: "off", placeholder: "https://login.tailscale.com/…" });
+  const problem = el("p", { class: "error", role: "alert" });
+  openSheet("Đã tạo tài khoản",
+    el("p", { text: "Gửi một tin nhắn có link cài, email và mật khẩu. Mật khẩu chỉ hiện một lần." }),
+    adminFacts(adminFact("Email", account.email)),
+    el("code", { class: "secret", text: account.password }),
+    el("label", { text: "Link mời Tailscale (nếu người này chưa ở trong mạng)" }, invite),
+    problem,
+    el("button", { class: "primary", onclick: () => shareInvite(invite.value.trim(), problem, account) }, "Gửi link cài đặt"));
 }
 
 function openPerson(person) {
