@@ -202,8 +202,13 @@ BEGIN
       WHERE table_schema='public' AND table_name='assets' AND column_name='volume') THEN
     UPDATE assets SET volume='main' WHERE volume<>'main';
   END IF;
+  -- Backups hold no previews, so the gateway must draw them again.
+  IF EXISTS (SELECT FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='assets' AND column_name='metadata_version') THEN
+    UPDATE assets SET metadata_version=0 WHERE deleted_at IS NULL AND metadata_version>0;
+  END IF;
   IF to_regclass('public.storage_volumes') IS NOT NULL THEN
-    UPDATE storage_volumes SET state='removed' WHERE name<>'main';
+    UPDATE storage_volumes SET state=CASE WHEN name='main' THEN 'active' ELSE 'removed' END;
   END IF;
   IF to_regclass('public.backup_destinations') IS NOT NULL THEN
     UPDATE backup_destinations SET enabled=false,ready=false,problem='',next_run_at=NULL;
