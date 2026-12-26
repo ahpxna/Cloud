@@ -15,6 +15,11 @@ import (
 
 const singleGatewayAdvisoryLock int64 = 7042026082401
 
+// A busy or just-woken host can stall PostgreSQL for several seconds while it
+// still holds the lock. A connection that is really gone fails at once, and the
+// lock file keeps other gateways off the same media in the meantime.
+const leaseHeartbeatTimeout = 30 * time.Second
+
 type writerLease struct {
 	db     *pgxpool.Conn
 	file   *os.File
@@ -74,7 +79,7 @@ func (lease *writerLease) monitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			pingCtx, cancel := context.WithTimeout(ctx, leaseHeartbeatTimeout)
 			var one int
 			err := lease.db.QueryRow(pingCtx, `SELECT 1`).Scan(&one)
 			cancel()
