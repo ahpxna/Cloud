@@ -40,19 +40,35 @@ app with three free pieces:
 
 ## On each family iPhone (once)
 
-1. Install **Tailscale** from the App Store and sign in with your Tailscale
-   account (or invite them as a tailnet user; the free plan covers six).
-2. Tailscale → profile picture → **VPN On Demand** → set Wi-Fi and Cellular to
-   **Always**, so the phone reconnects after restarts and updates. Ask them not
-   to switch the VPN off.
-3. Open the web app address in **Safari**, sign in, and (optional) Share →
-   **Add to Home Screen**. A Home Screen web app keeps its own sign-in, separate
-   from Safari.
-4. In the web app: **Cài đặt → Tạo khoá cho Phím tắt**, then build the
-   Shortcut by following the on-screen steps (the address and key are filled
-   in for that phone).
-5. Test: Photos → select a photo → Share → **Ảnh nhà**, then open the
-   **Tải lên** tab and wait for **Đã sao lưu ✓**.
+1. Create the person's account (`make create-user EMAIL=…`). If they are not in
+   the tailnet yet, create an invite link in the Tailscale console (**Users →
+   Invite**; the free plan covers six).
+2. In the web app: **Cài đặt → Mời người nhà**, paste the invite link if there
+   is one, and send the resulting link to them.
+3. They open it in Safari and tap one button per screen: Tailscale from the App
+   Store, the invite, connect. Once the phone reaches the server the page opens
+   the web app by itself; after sign-in it adds the **Family Cloud** shortcut and
+   checks that it works.
+4. Tailscale → profile picture → **VPN On Demand** → set Wi-Fi and Cellular to
+   **Always**, so the phone reconnects after restarts and updates.
+5. Test: Photos → select a photo → Share → **Family Cloud** (choose **Luôn cho
+   phép** the first time), then open **Tải lên** and wait for **Đã sao lưu ✓**.
+
+iOS does not let a page switch on a VPN, sign in to Tailscale or add a shortcut
+without the person's own tap, so those taps stay.
+
+The first page is `web/setup`, published by `.github/workflows/setup-page.yml`
+because a phone outside the tailnet cannot reach the server. The server address
+and the invite are in the part of the link after `#`, which is never sent to the
+site.
+
+### Changing the shortcut
+
+`scripts/build-shortcut.py family-cloud.shortcut` builds and signs it (macOS
+only). Open the file, add it with the code left empty, then right-click it in
+Shortcuts → **Share → Copy iCloud Link** and put that link in `SHORTCUT.link` in
+`internal/webapp/static/setup.js`. Never share a copy that has been set up: its
+code is an upload key.
 
 ## Two-step sign-in (optional, recommended for the operator)
 

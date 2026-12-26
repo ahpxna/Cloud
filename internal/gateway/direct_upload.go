@@ -96,6 +96,12 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeDirectProblem(w, http.StatusRequestEntityTooLarge, "invalid_size", "file size is outside the configured upload limit")
 		return
 	}
+	body := &progressDeadlineReader{
+		reader:     http.MaxBytesReader(w, r.Body, size),
+		controller: http.NewResponseController(w),
+		idle:       d.readIdleTimeout,
+	}
+	w = &replyAfterBody{ResponseWriter: w, body: body}
 	hashHex := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Content-SHA256")))
 	hashBytes, err := hex.DecodeString(hashHex)
 	if err != nil || len(hashBytes) != sha256.Size {
@@ -111,9 +117,8 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shortcuts may send a bare "IMG_1234" and a generic Content-Type, so the
 	// first bytes decide when the headers and extension do not.
-	limited := http.MaxBytesReader(w, r.Body, size)
 	head := make([]byte, min(int64(64), size))
-	if _, err := io.ReadFull(limited, head); err != nil {
+	if _, err := io.ReadFull(body, head); err != nil {
 		writeDirectProblem(w, http.StatusBadRequest, "incomplete_body", "request body ended early")
 		return
 	}
@@ -191,10 +196,6 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer d.limiter.Release(ownerID)
 	// Like a tusd PATCH, this request gives the upload up when another request
 	// needs it: a retry of the same file, expiry, or the owner pressing ✕.
-	body := &progressDeadlineReader{
-		controller: http.NewResponseController(w),
-		idle:       d.readIdleTimeout,
-	}
 	unlock, err := lockTusResourceReleasable(r.Context(), d.locker, session.ID, body.interrupt)
 	if err != nil {
 		w.Header().Set("Retry-After", "5")
@@ -243,7 +244,7 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeDirectProblem(w, http.StatusInternalServerError, "upload_store_failed", "could not store upload")
 		return
 	}
-	body.reader = io.MultiReader(bytes.NewReader(head), limited)
+	body.reader = io.MultiReader(bytes.NewReader(head), body.reader)
 	written, err := stored.WriteChunk(r.Context(), 0, body)
 	if body.interrupted.Load() {
 		writeDirectProblem(w, http.StatusConflict, "upload_interrupted", "this upload was stopped or taken over by another request")
@@ -397,6 +398,25 @@ func (r *progressDeadlineReader) interrupt() {
 	r.interrupted.Store(true)
 	_ = r.controller.SetReadDeadline(time.Now())
 }
+
+// replyAfterBody holds the reply back until the whole file has arrived. An
+// iPhone that is answered while it is still sending, as when the photo is
+// already in the library, reports a lost connection instead of the answer.
+type replyAfterBody struct {
+	http.ResponseWriter
+	body    *progressDeadlineReader
+	replied bool
+}
+
+func (w *replyAfterBody) WriteHeader(status int) {
+	if !w.replied {
+		w.replied = true
+		_, _ = io.Copy(io.Discard, w.body)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *replyAfterBody) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func writeDirectJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")

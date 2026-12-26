@@ -200,8 +200,9 @@ function addSlide(item, position) {
   viewer.slides.set(position, slide);
   $("viewer-track").append(root);
   fitSlide(slide);
-  if (item.thumbnail_url) {
-    const thumbnail = el("img", { class: "ready", alt: "", draggable: "false", src: item.thumbnail_url });
+  const still = item.thumbnail_url || item.still;
+  if (still) {
+    const thumbnail = el("img", { class: "ready", alt: "", draggable: "false", src: still });
     thumbnail.addEventListener("load", () => measureSlide(slide, thumbnail.naturalWidth, thumbnail.naturalHeight));
     thumbnail.addEventListener("error", () => thumbnail.remove());
     box.append(thumbnail);
@@ -273,7 +274,7 @@ async function loadPhoto(slide) {
   slide.root.classList.remove("loading");
   if (!slide.shown && viewer.slide === slide) {
     slide.root.append(el("p", { class: "slide-note", text: navigator.onLine
-      ? "Không hiển thị được ảnh này. Bấm Chia sẻ → Tải bản gốc để mở bằng app Ảnh."
+      ? "Không hiển thị được ảnh này. Bấm Chia sẻ để lưu về máy rồi mở bằng app Ảnh."
       : "Không có mạng. Thử lại sau." }));
   }
   sharpen(); // the photo may have been zoomed while it was loading
@@ -310,7 +311,7 @@ function sharpen() {
 function renderViewerChrome(item) {
   const taken = item.captured_at ? new Date(item.captured_at) : new Date(item.created_at);
   $("viewer-date").textContent = dayLabel(taken);
-  $("viewer-place").textContent = [timeFormat.format(taken), placeText(item), item.mine ? "" : item.owner_name].filter(Boolean).join(" · ");
+  $("viewer-place").textContent = [timeFormat.format(taken), item.place_name, item.mine ? "" : item.owner_name].filter(Boolean).join(" · ");
   $("viewer-live").hidden = !item.live_video;
   $("viewer-video").hidden = !isVideo(item);
   const caption = $("viewer-caption");
@@ -425,7 +426,7 @@ function attachVideo(slide) {
     else {
       slide.root.classList.remove("loading", "playing");
       if (viewer.slideshow) scheduleSlide({ skipVideo: true });
-      toast("Không phát được video này. Bấm Chia sẻ → Tải bản gốc để mở bằng app Ảnh.");
+      toast("Không phát được video này. Bấm Chia sẻ để lưu về máy rồi mở bằng app Ảnh.");
     }
   });
   sourceVideo(slide);
@@ -448,7 +449,7 @@ async function sourceVideo(slide) {
   if (slide.video !== video) return;
   const play = Boolean(viewer.slideshow) || slide.root.classList.contains("playing");
   slide.sourcedAt = item.ticketsAt;
-  video.src = item.view_url;
+  video.src = item.view_url + "#t=0.001"; // iOS draws no picture before playing without a start time
   if (at > 0) video.addEventListener("loadedmetadata", () => (video.currentTime = at), { once: true });
   if (play) playVideo(slide);
 }
@@ -635,8 +636,12 @@ function openViewerMenu() {
     album && album.is_owner ? { label: "Đặt làm ảnh bìa album", icon: "photo", action: () => setCover(album, item) } : null,
     album && (album.is_owner || item.mine) ? { label: "Bỏ khỏi album", icon: "minus", action: () => removeCurrentFromAlbum(album, item) } : null,
     { label: "Trình chiếu", icon: "play", action: () => startSlideshow() },
-    { label: "Tải bản gốc", icon: "download", action: () => downloadOriginal(item) },
-    item.live_video ? { label: "Tải video của Live Photo", icon: "live", action: () => downloadOriginal({ ...item.live_video }) } : null,
+    ...(savesByShare([item]) ? [
+      { label: "Lưu vào app Ảnh", icon: "download", action: () => prepareShare([item]) },
+    ] : [
+      { label: "Tải bản gốc", icon: "download", action: () => downloadOriginal(item) },
+      item.live_video ? { label: "Tải video của Live Photo", icon: "live", action: () => downloadOriginal({ ...item.live_video }) } : null,
+    ]),
     item.latitude !== undefined && item.latitude !== null ? { label: "Mở trong Bản đồ", icon: "pin", action: () => window.open(mapsLink(item.latitude, item.longitude, item.place_name), "_blank", "noopener") } : null,
   ]));
 }

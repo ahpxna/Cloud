@@ -93,7 +93,7 @@ func TestEmbeddedAppIsCompleteAndConsistent(t *testing.T) {
 		}
 		return string(contents)
 	}
-	minimums := map[string]int{"index.html": 2000, "app.js": 20000, "viewer.js": 10000, "icons.js": 2000, "app.css": 2000, "manifest.webmanifest": 100}
+	minimums := map[string]int{"index.html": 2000, "app.js": 20000, "viewer.js": 10000, "setup.js": 3000, "icons.js": 2000, "app.css": 2000, "manifest.webmanifest": 100}
 	for name, minimum := range minimums {
 		if size := len(read(name)); size < minimum {
 			t.Fatalf("%s is %d bytes; an empty or truncated file would ship a blank app", name, size)
@@ -113,7 +113,7 @@ func TestEmbeddedAppIsCompleteAndConsistent(t *testing.T) {
 		return regexp.MustCompile(`(?m)^\s*"?` + regexp.QuoteMeta(icon) + `"?:`).MatchString(icons)
 	}
 	uses("index.html", page, `data-icon="([a-z-]+)"`, isIcon)
-	for _, name := range []string{"app.js", "viewer.js"} {
+	for _, name := range []string{"app.js", "viewer.js", "setup.js"} {
 		if !strings.Contains(page, `src="`+name+`"`) && !strings.Contains(page, `src="/app/`+name+`"`) {
 			t.Errorf("index.html does not load %s", name)
 		}

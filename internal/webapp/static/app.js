@@ -92,6 +92,13 @@ function dayLabel(date) {
   return dayYearFormat.format(date);
 }
 
+// daysLabel names a run of days within one month.
+function daysLabel(from, to) {
+  if (startOfDay(from).getTime() === startOfDay(to).getTime()) return dayLabel(from);
+  const year = from.getFullYear();
+  return from.getDate() + " – " + to.getDate() + " tháng " + (from.getMonth() + 1) + (year === new Date().getFullYear() ? "" : ", " + year);
+}
+
 function capitalize(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -104,12 +111,6 @@ function takenDate(item) {
 function describeTaken(item) {
   if (!item.captured_at) return "Tải lên " + fullFormat.format(new Date(item.created_at));
   return capitalize(fullFormat.format(new Date(item.captured_at)));
-}
-
-function placeText(item) {
-  if (item.place_name) return item.place_name;
-  if (item.latitude !== undefined && item.latitude !== null) return coordinateText(item.latitude, item.longitude);
-  return "";
 }
 
 function coordinateText(latitude, longitude) {
@@ -316,6 +317,7 @@ async function recount() {
 }
 
 const problemMessages = {
+  upload_key_limit: "Đã đủ 10 khoá. Vào Cài đặt → Khoá đang dùng, thu hồi khoá cũ rồi thử lại.",
   library_locked: "Album đã khoá. Hãy mở lại bằng mật khẩu.",
   library_lock_changed: "Trạng thái khoá đã đổi. Hãy mở lại album rồi thử lại.",
   invalid_credentials: "Mật khẩu không đúng.",
@@ -376,13 +378,54 @@ function openSheet(title, ...content) {
   $("toast").hidden = true;
   $("sheet-title").textContent = title;
   $("sheet-body").replaceChildren(...content.flat().filter(Boolean));
+  $("sheet-backdrop").classList.remove("typing");
   $("sheet-backdrop").hidden = false;
   document.body.classList.add("no-scroll");
+  liftSheet();
   return $("sheet-body");
+}
+
+// liftSheet keeps the sheet above the keyboard, which iOS lays over the page
+// and only sometimes makes room for by moving the page up.
+function liftSheet() {
+  const backdrop = $("sheet-backdrop");
+  if (backdrop.hidden || !window.visualViewport) return;
+  const { pageTop, height, scale } = window.visualViewport;
+  const covered = scale > 1.01 ? 0 : backdrop.getBoundingClientRect().bottom - (pageTop - window.scrollY) - height;
+  backdrop.style.setProperty("--keyboard", (covered > 100 ? Math.round(covered) : 0) + "px");
+}
+
+// makeRoom lifts the sheet before the keyboard comes, or iOS moves the whole
+// page and shows what is behind the sheet.
+function makeRoom(input) {
+  if (navigator.maxTouchPoints === 0 || document.activeElement === input) return;
+  $("sheet-backdrop").style.setProperty("--keyboard", Math.round(window.innerHeight * 0.45) + "px");
+  $("sheet-backdrop").classList.add("typing");
+  input.scrollIntoView({ block: "center" });
+  setTimeout(liftSheet, 800); // there may be a real keyboard instead
+}
+
+// focusInSheet puts the cursor in a field during the tap that opened the sheet,
+// or iOS shows no keyboard.
+function focusInSheet(input) {
+  makeRoom(input);
+  input.focus();
+}
+
+// Once the keyboard is gone, the bars at the top of the page take no taps on
+// iOS until the page has moved.
+function wakeBars() {
+  setTimeout(() => {
+    if (document.activeElement && document.activeElement.matches("input, textarea")) return;
+    const top = window.scrollY;
+    window.scrollTo(0, top + 1);
+    requestAnimationFrame(() => window.scrollTo(0, top));
+  }, 500);
 }
 
 function closeSheet() {
   if ($("sheet-backdrop").hidden) return;
+  if ($("sheet-body").contains(document.activeElement)) document.activeElement.blur();
   $("sheet-backdrop").hidden = true;
   $("sheet-body").replaceChildren();
   if ($("viewer").hidden) document.body.classList.remove("no-scroll");
@@ -480,7 +523,7 @@ function askText(title, label, value = "", placeholder = "") {
     sheetOnClose = () => {
       if (!answered) resolve(null);
     };
-    setTimeout(() => input.focus(), 50);
+    focusInSheet(input);
   });
 }
 
@@ -506,7 +549,7 @@ function go(hash) {
 
 function showView(name) {
   for (const view of document.querySelectorAll(".view")) view.hidden = view.id !== "view-" + name;
-  $("tabs").hidden = name === "login";
+  $("tabs").hidden = name === "login" || name === "setup";
 }
 
 function setTab(tab) {
@@ -518,12 +561,13 @@ function setTab(tab) {
 
 function showLogin() {
   clearInterval(uploadsTimer);
+  if (currentRoute.name === "setup") closeSetup();
   endSelection();
   closeViewer();
   closeSheet();
   // The next person to sign in on this device must not see these.
   library.collection.reset();
-  library.scrollY = 0;
+  tabScroll.clear();
   collectionView.collection.reset();
   collectionView.route = null;
   albumsCache = { albums: [], folders: [] };
@@ -534,17 +578,22 @@ function showLogin() {
   showView("login");
 }
 
+// tabScroll remembers where each tab was scrolled to.
+const tabScroll = new Map();
+
 function route() {
   if (!currentCredential()) {
     showLogin();
     return;
   }
   const next = parseHash();
-  if (!$("view-library").hidden) library.scrollY = window.scrollY;
+  const leaving = $("view-" + currentRoute.name);
+  if (leaving && !leaving.hidden) tabScroll.set(currentRoute.name, window.scrollY);
   if (sensitiveRoute(currentRoute) && (next.name !== currentRoute.name || next.arg !== currentRoute.arg)) relockLibrary();
   closeViewer();
   closeSheet();
   if (picking && !(next.name === "library")) cancelPicking();
+  if (currentRoute.name === "setup" && next.name !== "setup") closeSetup();
   endSelection();
   clearInterval(uploadsTimer);
   currentRoute = next;
@@ -555,7 +604,6 @@ function route() {
       setTab("library");
       showView("library");
       library.open();
-      window.scrollTo(0, library.scrollY);
       break;
     case "albums":
       setTab("albums");
@@ -582,6 +630,10 @@ function route() {
       showView("settings");
       loadSettings();
       break;
+    case "setup":
+      showView("setup");
+      openSetup(next.arg);
+      break;
     case "album":
     case "folder":
     case "smart":
@@ -594,6 +646,7 @@ function route() {
     default:
       go("library");
   }
+  if (tabScroll.get(next.name)) window.scrollTo(0, tabScroll.get(next.name));
   checkActivity();
 }
 
@@ -609,6 +662,7 @@ function refreshActiveTab() {
   else if (name === "albums") loadAlbumsTab();
   else if (name === "shared") loadSharedTab();
   else if (name === "library") library.open();
+  else if (name === "setup") returnToSetup();
   else if (window.scrollY < 300) openCollectionRoute(currentRoute);
   checkActivity();
 }
@@ -683,10 +737,12 @@ class Collection {
     this.more.hidden = true;
   }
 
+  get byDate() {
+    return ["", "taken_desc", "taken_asc", "added_desc"].includes(this.params.sort || "");
+  }
+
   get grouping() {
-    const sort = this.params.sort || "";
-    if (this.options.grouping) return this.options.grouping;
-    return sort === "" || sort === "taken_desc" || sort === "taken_asc" || sort === "added_desc" ? "day" : "none";
+    return this.options.grouping || (this.byDate ? "day" : "none");
   }
 
   fetchPage(cursor) {
@@ -842,9 +898,13 @@ class Collection {
     return generation === this.generation && cursor !== this.cursor;
   }
 
-  // Load every remaining page (for "select all"), up to a sane limit.
+  // Load every remaining page (for "select all"), up to a sane limit. Those
+  // pictures are fetched only when they are scrolled to.
   async loadAll(limit = 3000) {
-    while (!this.done && this.items.length < limit && (await this.loadNext()));
+    this.loadingAll = true;
+    try {
+      while (!this.done && this.items.length < limit && (await this.loadNext()));
+    } finally { this.loadingAll = false; }
   }
 
   append(newItems) {
@@ -856,10 +916,12 @@ class Collection {
         if (!stills.has(key)) stills.set(key, item);
       }
     }
+    const daySizes = new Map();
+    for (const item of newItems) daySizes.set(this.dayKeyFor(item), (daySizes.get(this.dayKeyFor(item)) || 0) + 1);
     for (const item of newItems) {
       item.ticketsAt = now;
       // Older uploads without a Live Photo identifier pair by name.
-      if (isVideo(item) && !item.live_photo_id && this.grouping !== "none") {
+      if (isVideo(item) && !item.live_photo_id && this.byDate && !item.purge_at) {
         const still = stills.get(baseName(item.original_filename));
         if (still && !still.live_video && item.mine && still.mine &&
           Math.abs(new Date(still.created_at) - new Date(item.created_at)) <= LIVE_PAIR_WINDOW_MS) {
@@ -871,30 +933,53 @@ class Collection {
       }
       this.items.push(item);
       this.byID.set(item.id, item);
-      this.place(item);
+      this.place(item, daySizes.get(this.dayKeyFor(item)));
     }
     if (selection.collection === this) renderSelectionButtons();
     scheduleThumbnailScan();
   }
 
-  dayKeyFor(item) {
-    const date = this.params.sort === "added_desc" ? new Date(item.created_at) : takenDate(item);
-    return date.getFullYear() + "-" + date.getMonth() + "-" + date.getDate();
+  dateOf(item) {
+    return this.params.sort === "added_desc" ? new Date(item.created_at) : takenDate(item);
   }
 
-  place(item) {
+  dayKeyFor(item) {
+    return startOfDay(this.dateOf(item)).getTime();
+  }
+
+  // sharesRow is true when a day fits in the row that the days before it left
+  // unfinished. Today and yesterday keep their own names.
+  sharesRow(item, daySize) {
+    if (!this.section || this.section.children.length + daySize > gridColumns()) return false;
+    const date = this.dateOf(item);
+    const [from] = this.sectionDays;
+    const now = new Date();
+    const recent = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const place = this.section.previousElementSibling.querySelector(".muted").textContent;
+    return date.getMonth() === from.getMonth() && date.getFullYear() === from.getFullYear() &&
+      startOfDay(date) < recent && startOfDay(this.sectionDays[1]) < recent && (item.place_name || "") === place;
+  }
+
+  place(item, daySize) {
     if (this.grouping === "day") {
       const key = this.dayKeyFor(item);
       if (key !== this.lastKey) {
+        const date = this.dateOf(item);
+        if (this.sharesRow(item, daySize)) {
+          const [from, to] = this.sectionDays;
+          this.sectionDays = [date < from ? date : from, date > to ? date : to];
+          this.section.previousElementSibling.querySelector(".days").textContent = daysLabel(...this.sectionDays);
+        } else {
+          const section = el("div", { class: "grid" });
+          this.section = section;
+          this.sectionDays = [date, date];
+          this.grid.append(el("div", { class: "day-header" },
+            el("span", {}, el("span", { class: "days", text: dayLabel(date) }), " ", el("span", { class: "muted", text: item.place_name || "" })),
+            el("button", { class: "select-day", hidden: selection.collection !== this, onclick: () => selectDay(this, section) }, "Chọn")), section);
+        }
         this.lastKey = key;
-        const date = this.params.sort === "added_desc" ? new Date(item.created_at) : takenDate(item);
-        const header = el("div", { class: "day-header", dataset: { key } },
-          el("span", {}, el("span", { text: dayLabel(date) }), " ", el("span", { class: "muted", text: placeText(item) })),
-          el("button", { class: "select-day", hidden: selection.collection !== this, onclick: () => selectDay(this, key) }, "Chọn"));
-        this.section = el("div", { class: "grid", dataset: { key } });
-        this.grid.append(header, this.section);
-      } else if (!this.section.previousElementSibling.querySelector(".muted").textContent && placeText(item)) {
-        this.section.previousElementSibling.querySelector(".muted").textContent = placeText(item);
+      } else if (!this.section.previousElementSibling.querySelector(".muted").textContent && item.place_name) {
+        this.section.previousElementSibling.querySelector(".muted").textContent = item.place_name;
       }
     } else if (!this.section) {
       this.section = el("div", { class: "grid" });
@@ -908,11 +993,15 @@ class Collection {
     let tile = this.spareTiles.get(item.id);
     if (!tile) {
       tile = el("button", { class: "tile", type: "button", "aria-label": item.original_filename, dataset: { id: item.id } });
-      const image = el("img", { alt: "", decoding: "async", draggable: "false" });
+      const image = el("img", { alt: "", decoding: "async", draggable: "false", loading: this.loadingAll ? "lazy" : "eager" });
       image.addEventListener("load", () => tile.classList.add("loaded"));
       image.addEventListener("error", () => {
         tile.classList.remove("loaded");
         image.removeAttribute("src"); // lets picture() try again
+        const current = this.byID.get(item.id);
+        if (!current || Date.now() - current.ticketsAt < PREVIEW_MAX_AGE_MS) return;
+        // The link expired before the picture was scrolled to.
+        ensureFresh(current, PREVIEW_MAX_AGE_MS).then(() => this.picture(tile, current)).catch(() => {});
       });
       tile.append(image, el("span", { class: "check" }));
       tile.addEventListener("click", (event) => onTileClick(this, this.byID.get(item.id), event));
@@ -943,14 +1032,15 @@ class Collection {
   // decorate draws the marks on top of a tile's picture.
   decorate(tile, item) {
     for (const mark of tile.querySelectorAll(".mark")) mark.remove();
+    if (item.purge_at) {
+      const days = Math.max(0, Math.ceil((new Date(item.purge_at) - Date.now()) / 86400000));
+      tile.append(el("span", { class: "mark purge-days", text: days === 0 ? "Hôm nay" : days + " ngày" }));
+      return;
+    }
     if (item.live_video) tile.append(el("span", { class: "mark live" }, iconNode("live")));
     if (isVideo(item)) tile.append(el("span", { class: "mark duration" }, item.duration_ms ? formatDuration(item.duration_ms) : iconNode("play")));
     if (item.favorite && item.mine) tile.append(el("span", { class: "mark heart" }, iconNode("heart-fill")));
     if (!item.mine) tile.append(el("span", { class: "mark owner", text: initials(item.owner_name) }));
-    if (item.purge_at) {
-      const days = Math.max(0, Math.ceil((new Date(item.purge_at) - Date.now()) / 86400000));
-      tile.append(el("span", { class: "mark purge-days", text: days === 0 ? "Hôm nay" : "Còn " + days + " ngày" }));
-    }
   }
 
   refresh(item) {
@@ -1048,6 +1138,7 @@ async function makeThumbnail(tile) {
     const blob = await canvasBlob(source, THUMBNAIL_MAX_SIDE, 0.8);
     const image = tile.querySelector("img");
     image.src = URL.createObjectURL(blob);
+    asset.still = image.src;
     const token = await accessToken();
     await fetch("/v1/assets/" + encodeURIComponent(asset.id) + "/thumbnail", {
       method: "PUT",
@@ -1166,7 +1257,8 @@ function endSelection() {
   if (collection) {
     collection.grid.classList.remove("selecting");
     collection.grid.removeEventListener("touchmove", holdScroll);
-    for (const tile of collection.grid.querySelectorAll(".tile.selected")) tile.classList.remove("selected");
+    const chosen = collection.grid.querySelectorAll(".tile.selected");
+    atOnce(collection.grid, chosen.length, () => chosen.forEach((tile) => tile.classList.remove("selected")));
     for (const button of collection.grid.querySelectorAll(".select-day")) {
       button.hidden = true;
       button.textContent = "Chọn";
@@ -1182,6 +1274,16 @@ function endSelection() {
 // While a finger is selecting a run of photos the page must not scroll with it.
 function holdScroll(event) {
   if (selection.dragging && event.cancelable) event.preventDefault();
+}
+
+// atOnce leaves out the animation of every single tile when there are many,
+// which would hold a phone up for seconds.
+function atOnce(grid, count, change) {
+  if (count < 200) { change(); return; }
+  grid.classList.add("at-once");
+  change();
+  grid.getBoundingClientRect(); // applies the styles
+  grid.classList.remove("at-once");
 }
 
 function setSelected(id, value) {
@@ -1212,18 +1314,19 @@ function onTileClick(collection, item, event) {
   updateSelectionBar();
 }
 
-async function selectDay(collection, key) {
+async function selectDay(collection, section) {
   const { ids } = selection;
-  const ofDay = () => collection.items.filter((item) => collection.dayKeyFor(item) === key);
+  const inDay = (item) => collection.tiles.get(item.id).parentElement === section;
+  const ofDay = () => collection.items.filter(inDay);
   const value = !ofDay().every((item) => ids.has(item.id));
   const choose = (from = 0) => {
-    for (const item of collection.items.slice(from)) if (collection.dayKeyFor(item) === key) setSelected(item.id, value);
+    for (const item of collection.items.slice(from)) if (inDay(item)) setSelected(item.id, value);
     updateSelectionBar();
   };
   choose();
   // The rest of a long day may not be loaded yet. Photos unticked meanwhile
   // stay so, and unticking the whole day ends it.
-  while (value && !collection.done && collection.dayKeyFor(collection.items[collection.items.length - 1]) === key) {
+  while (value && !collection.done && inDay(collection.items[collection.items.length - 1])) {
     const loaded = collection.items.length;
     const more = await collection.loadNext();
     if (!more || selection.ids !== ids || !ofDay().some((item) => ids.has(item.id))) return;
@@ -1242,12 +1345,13 @@ async function toggleSelectAll() {
   const value = !everythingSelected(collection);
   const loaded = collection.items.length;
   // Chosen before the rest arrives, so that a refresh leaves the grid alone.
-  for (const item of collection.items) setSelected(item.id, value);
+  const choose = (items) => atOnce(collection.grid, items.length, () => items.forEach((item) => setSelected(item.id, value)));
+  choose(collection.items);
   if (value && !collection.done) {
     $("select-count").textContent = "Đang chọn…";
     await collection.loadAll();
     if (selection.ids !== ids) return;
-    for (const item of collection.items.slice(loaded)) setSelected(item.id, true);
+    choose(collection.items.slice(loaded));
   }
   updateSelectionBar();
 }
@@ -1489,7 +1593,6 @@ const sortLabels = {
 const library = {
   collection: new Collection("library"),
   search: "",
-  scrollY: 0,
   total: null,
 
   open() {
@@ -1531,7 +1634,7 @@ const library = {
       librarySummary = summary;
       const changed = this.total !== null && this.total !== photos + videos;
       this.total = photos + videos;
-      if (!picking) $("library-count").textContent = plural(photos, "ảnh") + ", " + plural(videos, "video");
+      if (!picking) $("library-count").textContent = [plural(photos, "ảnh"), videos ? plural(videos, "video") : ""].filter(Boolean).join(", ");
       if (!changed) return;
       // Something changed elsewhere, maybe further down than the first page.
       this.collection.changes = -1;
@@ -1668,7 +1771,7 @@ function folderCard(folder) {
 function placeCard(place) {
   return el("button", { class: "album-card", onclick: () => go("place/" + place.cell) },
     coverNode(place.cover_url, "pin"),
-    el("span", { class: "album-name", text: place.name || coordinateText(place.latitude, place.longitude) }),
+    el("span", { class: "album-name", text: place.name || "Chưa đặt tên" }),
     el("span", { class: "album-count", text: place.count.toLocaleString("vi-VN") }));
 }
 
@@ -1819,25 +1922,17 @@ async function fetchPeople() {
   return peopleCache;
 }
 
-async function createSharedAlbum() {
-  let people;
-  try {
-    people = await fetchPeople();
-  } catch (error) {
-    handleError(error);
-    return;
-  }
-  const others = people.filter((person) => !person.me);
+function createSharedAlbum() {
   const name = el("input", { placeholder: "Ví dụ: Ảnh của bé", maxlength: "100" });
   const canAdd = el("input", { type: "checkbox", checked: true });
-  const choices = others.map((person) => ({ person, box: el("input", { type: "checkbox" }) }));
+  let choices = [];
+  const heading = el("p", { class: "muted small", text: "Chia sẻ với:" });
+  const list = el("ul", { class: "picker-list" });
   const error = el("p", { class: "error", role: "alert" });
   openSheet("Album chia sẻ mới",
     el("label", { text: "Tên album" }, name),
-    others.length ? el("p", { class: "muted small", text: "Chia sẻ với:" }) : el("p", { class: "muted", text: "Chưa có tài khoản nào khác trên máy chủ. Nhờ người quản trị tạo tài khoản cho người trong nhà." }),
-    el("ul", { class: "picker-list" }, choices.map(({ person, box }) => el("li", {}, el("label", {}, box,
-      el("span", { class: "avatar", text: initials(person.display_name) }),
-      el("span", { class: "picker-text" }, person.display_name, el("small", { text: person.email })))))),
+    heading,
+    list,
     el("label", { class: "switch-row" }, el("span", { text: "Cho phép người được mời thêm ảnh" }), canAdd),
     el("button", { class: "primary", onclick: async () => {
       if (!name.value.trim()) {
@@ -1857,7 +1952,14 @@ async function createSharedAlbum() {
       }
     } }, "Tạo album"),
     error);
-  setTimeout(() => name.focus(), 50);
+  focusInSheet(name);
+  fetchPeople().then((people) => {
+    choices = people.filter((person) => !person.me).map((person) => ({ person, box: el("input", { type: "checkbox" }) }));
+    list.replaceChildren(...choices.map(({ person, box }) => el("li", {}, el("label", {}, box,
+      el("span", { class: "avatar", text: initials(person.display_name) }),
+      el("span", { class: "picker-text" }, person.display_name, el("small", { text: person.email }))))));
+    if (!choices.length) heading.textContent = "Chưa có tài khoản nào khác trên máy chủ. Nhờ người quản trị tạo tài khoản cho người trong nhà.";
+  }).catch((failure) => handleError(failure, error));
 }
 
 // ---------------------------------------------------------------- album, folder, smart and place views
@@ -1917,7 +2019,7 @@ async function openCollectionRoute({ name, arg }) {
       view.album = album;
       renderAlbumHeader(album);
       $("collection-folders").replaceChildren();
-      collection.resume({ album: album.id }, { context: { album }, grouping: album.sort_order === "added" ? "none" : "day", emptyText: album.can_add ? "Album trống. Bấm + để thêm ảnh." : "Album trống." });
+      collection.resume({ album: album.id }, { context: { album }, grouping: "none", emptyText: album.can_add ? "Album trống. Bấm + để thêm ảnh." : "Album trống." });
     } else if (name === "folder") {
       collection.reset();
       const draw = () => {
@@ -1946,7 +2048,7 @@ async function openCollectionRoute({ name, arg }) {
       const place = places.find((candidate) => candidate.cell === arg) || { cell: arg, name: "", latitude: Number(arg.split(",")[0]), longitude: Number(arg.split(",")[1]), count: 0 };
       view.place = place;
       collectionHeader({
-        title: place.name || coordinateText(place.latitude, place.longitude),
+        title: place.name || "Chưa đặt tên",
         subtitle: plural(place.count, "mục"),
         back: "Địa điểm",
         more: () => openSheet("Địa điểm", menu([
@@ -1956,7 +2058,7 @@ async function openCollectionRoute({ name, arg }) {
         ])),
       });
       $("collection-folders").replaceChildren();
-      collection.resume({ place: place.cell }, { context: { view: "place" } });
+      collection.resume({ place: place.cell }, { context: { view: "place" }, grouping: "none" });
     } else if (name === "smart") {
       $("collection-folders").replaceChildren();
       const smart = smartAlbums[arg] || (arg === "on_this_day" ? { title: "Ngày này năm xưa" } : null);
@@ -1995,7 +2097,7 @@ async function openCollectionRoute({ name, arg }) {
         ])) : null,
       });
       const empty = { trash: "Không có mục nào bị xoá gần đây.", hidden: "Không có ảnh nào bị ẩn.", favorites: "Bấm nút trái tim khi xem ảnh để thêm vào Yêu thích." }[arg] || "Chưa có mục nào.";
-      collection.resume(params, { context: { view: arg }, grouping: arg === "trash" ? "none" : undefined, emptyText: empty });
+      collection.resume(params, { context: { view: arg }, grouping: arg === "on_this_day" ? "day" : "none", emptyText: empty });
     }
   } catch (error) {
     if (view.route !== mine) return;
@@ -2286,6 +2388,16 @@ function canShareFiles() {
   }
 }
 
+// A Home Screen app on the iPhone shows a downloaded file on a bare page of its
+// own, so there originals go through the share sheet while they fit in memory.
+function prefersShareSheet(bytes) {
+  return Boolean(navigator.standalone) && canShareFiles() && bytes <= SHARE_LIMIT_BYTES;
+}
+
+function savesByShare(items) {
+  return prefersShareSheet(items.reduce((sum, item) => sum + item.byte_size + (item.live_video ? item.live_video.byte_size : 0), 0));
+}
+
 // filesFor downloads originals (and Live Photo videos) for the share sheet.
 async function filesFor(items, onProgress) {
   const epoch = libraryLockEpoch;
@@ -2312,6 +2424,7 @@ async function filesFor(items, onProgress) {
 
 function shareItems(items) {
   if (!items.length) return;
+  if (savesByShare(items)) return prepareShare(items);
   const entries = [];
   if (canShareFiles()) {
     entries.push({ label: "Lưu vào app Ảnh / Chia sẻ…", icon: "share", action: () => prepareShare(items) });
@@ -2341,20 +2454,28 @@ async function prepareShare(items, files = null) {
     status.textContent = error.message;
     return;
   }
-  // Safari needs a fresh tap to open the share sheet after a download.
   if (epoch !== libraryLockEpoch || !status.isConnected) return;
+  const share = async (tapped) => {
+    if (epoch !== libraryLockEpoch) return;
+    try {
+      await navigator.share({ files });
+      closeSheet();
+      if (selection.ids === ids) endSelection();
+    } catch (error) {
+      if (error.name === "AbortError") {
+        if (!tapped) closeSheet();
+      } else if (tapped) {
+        toast("Không mở được bảng chia sẻ: " + error.message);
+      }
+    }
+  };
   openSheet("Sẵn sàng",
     el("p", { text: plural(files.length, "tệp") + " · " + formatBytes(files.reduce((sum, file) => sum + file.size, 0)) }),
-    el("button", { class: "primary", onclick: async () => {
-      if (epoch !== libraryLockEpoch) return;
-      try {
-        await navigator.share({ files });
-        closeSheet();
-        if (selection.ids === ids) endSelection();
-      } catch (error) {
-        if (error.name !== "AbortError") toast("Không mở được bảng chia sẻ: " + error.message);
-      }
-    } }, "Lưu / Chia sẻ"));
+    el("button", { class: "primary", onclick: () => share(true) }, "Lưu / Chia sẻ"),
+    el("p", { class: "muted small", text: "Chọn \"Lưu hình ảnh\" hoặc \"Lưu video\" để cất vào app Ảnh." }));
+  // Safari opens the share sheet only shortly after a tap; the button is for
+  // downloads that took longer.
+  if (navigator.userActivation && navigator.userActivation.isActive) share(false);
 }
 
 async function downloadOriginal(item) {
@@ -2462,7 +2583,7 @@ async function openInfo(item) {
   if (detail.albums && detail.albums.length) fact("Album", detail.albums.map((album) => album.name).join(", "));
   const content = [el("ul", { class: "facts" }, facts)];
   if (detail.latitude !== undefined && detail.latitude !== null) {
-    content.push(el("ul", { class: "facts" }, el("li", {}, el("span", { text: "Vị trí" }), el("span", { text: placeText(detail) }))));
+    content.push(el("ul", { class: "facts" }, el("li", {}, el("span", { text: "Vị trí" }), el("span", { text: detail.place_name || coordinateText(detail.latitude, detail.longitude) }))));
     content.push(el("a", { class: "secondary button", href: mapsLink(detail.latitude, detail.longitude, detail.place_name), target: "_blank", rel: "noopener" }, "Mở trong Bản đồ"));
     if (detail.place_cell) content.push(el("button", { class: "text-button", onclick: () => go("place/" + detail.place_cell) }, "Xem ảnh khác ở đây"));
   }
@@ -2563,7 +2684,7 @@ function enterTrim(item) {
   $("viewer").classList.add("trimming");
   $("trimmer").hidden = false;
   fitSlide(slide);
-  $("trim-status").textContent = "Kéo hai cạnh vàng để chọn đoạn cần giữ.";
+  $("trim-status").textContent = "Kéo hai cạnh vàng để chọn đoạn cần giữ. Video gốc không thay đổi.";
   const ready = () => {
     trim.duration = video.duration || (item.duration_ms || 0) / 1000;
     trim.start = 0;
@@ -2659,7 +2780,9 @@ function seekPreview(seconds) {
   if (trim.frame) return;
   trim.frame = requestAnimationFrame(() => {
     trim.frame = 0;
-    if (trim.video === video) video.currentTime = trim.pendingSeek;
+    if (trim.video !== video) return;
+    video.currentTime = trim.pendingSeek;
+    layoutTrim();
   });
 }
 
@@ -2742,6 +2865,7 @@ function clipName(item) {
 function saveClip() {
   const item = trim.item;
   if (!item) return;
+  if (prefersShareSheet((item.byte_size * (trim.end - trim.start)) / trim.duration)) return shareClip(item);
   const entries = [];
   if (canShareFiles()) entries.push({ label: "Lưu đoạn này vào app Ảnh", icon: "share", action: () => shareClip(item) });
   entries.push({ label: "Tải đoạn này về", icon: "download", action: async () => {
@@ -2826,7 +2950,7 @@ async function submitLogin(event) {
   $("login-password").value = "";
   storeTokenResponse(await response.json());
   peopleCache = null;
-  route();
+  routeAfterLogin();
 }
 
 async function submitMFA(event) {
@@ -2852,7 +2976,7 @@ async function submitMFA(event) {
   $("mfa-code").value = "";
   storeTokenResponse(await response.json());
   peopleCache = null;
-  route();
+  routeAfterLogin();
 }
 
 function deviceName() {
@@ -2872,6 +2996,7 @@ async function logout() {
     }).catch(() => null);
   }
   credentials.clear();
+  history.replaceState(null, "", "#library");
   showLogin();
 }
 
@@ -3378,27 +3503,6 @@ async function refreshKeys() {
   }
 }
 
-async function createKey() {
-  $("key-error").textContent = "";
-  $("create-key").disabled = true;
-  try {
-    const body = await apiJSON("/v1/auth/upload-keys", "POST", { name: $("key-name").value.trim() || "iPhone" });
-    $("new-key-value").textContent = body.upload_key;
-    // One address for everything: POSTing a photo uploads it, opening it
-    // shows progress.
-    $("upload-url").textContent = location.origin + "/app/#uploads";
-    for (const link of document.querySelectorAll(".app-url")) {
-      link.textContent = location.origin + "/app/#" + link.dataset.hash;
-    }
-    $("new-key").hidden = false;
-    refreshKeys();
-  } catch (error) {
-    handleError(error, $("key-error"));
-  } finally {
-    $("create-key").disabled = false;
-  }
-}
-
 async function revokeKey(key) {
   if (!(await askConfirm("Thu hồi khoá \"" + key.name + "\"?", "Phím tắt trên máy đó sẽ không gửi ảnh được nữa.", "Thu hồi"))) return;
   try {
@@ -3540,7 +3644,16 @@ async function disableMFA() {
 
 // ---------------------------------------------------------------- wiring
 
+// useClearStatusBar lets an icon added from now on draw under the clock, so a
+// photo fills the screen. iOS 27 picks the clock's color from the page; older
+// versions may keep it white on our light header, so they keep the plain bar.
+function useClearStatusBar() {
+  const safari = /Version\/(\d+)/.exec(navigator.userAgent);
+  if (safari && Number(safari[1]) >= 27) document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content = "black-translucent";
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  useClearStatusBar();
   // Places in the grid are restored by route(), not by the browser.
   history.scrollRestoration = "manual";
   applyGridColumns();
@@ -3614,9 +3727,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   $("save-name").addEventListener("click", saveDisplayName);
-  $("create-key").addEventListener("click", createKey);
-  $("copy-key").addEventListener("click", (event) => copyText("new-key-value", event.currentTarget));
-  $("copy-url").addEventListener("click", (event) => copyText("upload-url", event.currentTarget));
   $("logout").addEventListener("click", logout);
   $("mfa-start").addEventListener("click", startMFA);
   $("mfa-confirm").addEventListener("click", confirmMFA);
@@ -3636,6 +3746,14 @@ document.addEventListener("DOMContentLoaded", () => {
       else go(tab.dataset.tab);
     });
   }
+  $("sheet-body").addEventListener("mousedown", (event) => {
+    if (event.target.matches("textarea, input:not([type=checkbox], [type=radio], [type=range])")) makeRoom(event.target);
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", liftSheet);
+    window.visualViewport.addEventListener("scroll", liftSheet);
+  }
+  if (navigator.maxTouchPoints > 0) document.addEventListener("focusout", wakeBars);
   window.addEventListener("hashchange", route);
   window.addEventListener("online", () => ($("offline").hidden = true));
   window.addEventListener("offline", () => ($("offline").hidden = false));
@@ -3793,4 +3911,5 @@ function libraryPasswordSheet(disable) {
     libraryLockEpoch++;
     if (submitted) relockLibrary();
   };
+  focusInSheet(password);
 }

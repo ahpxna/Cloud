@@ -5,14 +5,21 @@ Những chữ in đậm dưới đây là chữ trên giao diện.
 
 ## 1. Cài lần đầu trên iPhone
 
-1. Cài Tailscale từ App Store. Đăng nhập bằng tài khoản con đã mời.
-2. Trong Tailscale, chạm ảnh đại diện. Nhờ con đặt tự kết nối luôn bật cho cả Wi-Fi và mạng di động. Giữ Tailscale bật, kể cả sau khi khởi động lại máy.
-3. Mở Safari. Dán địa chỉ con gửi. Địa chỉ có dạng `https://<tên-máy>.<tailnet>.ts.net/app/`. Đây là mẫu; ba mẹ dùng địa chỉ đầy đủ con gửi.
-4. Bấm nút chia sẻ của Safari. Chọn **Thêm vào Màn hình chính** để có biểu tượng mở nhanh.
-5. Mở biểu tượng vừa thêm. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Đây là lần đăng nhập kho ảnh, riêng với Tailscale.
-6. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu theo hướng dẫn con đã cài. Bấm **Xác nhận**.
+Con gửi một link. Ba mẹ mở link đó bằng Safari trên iPhone, rồi bấm nút xanh ở mỗi màn hình. Làm xong một việc thì quay lại Safari, trang tự sang bước tiếp theo.
+
+1. **Tải Tailscale**: bấm **Mở App Store**, tải ứng dụng rồi quay lại Safari.
+2. **Vào mạng gia đình**: đăng nhập rồi nhận lời mời. Bước này chỉ có khi con gửi kèm lời mời.
+3. **Bật Tailscale**: mở Tailscale, đăng nhập đúng tài khoản vừa dùng, bật kết nối. iPhone hỏi thì chọn **Cho phép**. Kết nối xong, trang tự mở kho ảnh.
+4. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Tài khoản này riêng với Tailscale. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu rồi bấm **Xác nhận**.
+5. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**. Trong ứng dụng Phím tắt, bấm **Thiết lập phím tắt**, chạm ô trống hai lần, chọn **Dán**, rồi bấm **Thêm phím tắt**. Mã đã được chép sẵn. Quay lại Safari.
+6. **Kết nối phím tắt**: bấm **Kết nối**. iPhone hỏi thì chọn **Cho phép**.
+7. **Đưa ra màn hình chính**: bấm nút cạnh ô địa chỉ của Safari → **Chia sẻ** → **Xem thêm** → **Thêm vào Màn hình chính**.
+
+Nhờ con mở Tailscale trên máy ba mẹ, chạm ảnh đại diện và đặt tự kết nối luôn bật cho cả Wi-Fi và mạng di động. Giữ Tailscale bật.
 
 Safari và biểu tượng trên màn hình chính lưu đăng nhập riêng. Ba mẹ có thể phải đăng nhập lại khi đổi cách mở.
+
+Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, mở kho ảnh bằng Safari, làm lại bước 7 rồi đăng nhập lại. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
 
 ## 2. Gửi ảnh và video lên
 
@@ -25,12 +32,11 @@ Safari và biểu tượng trên màn hình chính lưu đăng nhập riêng. Ba
 
 ### Gửi từ nút chia sẻ của ứng dụng Ảnh
 
-1. Lần đầu, mở **Cài đặt** → **Tạo khoá cho Phím tắt**. Nhờ con làm cùng ba mẹ.
-2. Bấm **Sao chép khoá** và **Sao chép địa chỉ** khi cần. Nhờ con tạo Phím tắt **Ảnh nhà** theo các bước ngay trên màn hình. Khoá chỉ hiện một lần. Không gửi khoá cho người khác.
-3. Sau khi con cài xong, mở ứng dụng Ảnh trên iPhone. Chọn một ảnh để thử.
-4. Bấm nút chia sẻ. Chọn **Ảnh nhà**. Cho phép gửi nếu iPhone hỏi.
-5. Mở lại kho ảnh → **Tải lên**. Chờ **Đã sao lưu ✓**. Thông báo của Phím tắt chưa thay cho việc kiểm tra này.
-6. Những lần sau, ba mẹ làm lại từ bước 3. Có thể chọn nhiều ảnh hoặc video cùng lúc.
+1. Mở ứng dụng Ảnh trên iPhone. Chọn một hoặc nhiều ảnh, video.
+2. Bấm nút chia sẻ. Chọn **Family Cloud**. Lần đầu iPhone hỏi vài lần, cứ chọn **Luôn cho phép**.
+3. Mở lại kho ảnh → **Tải lên**. Chờ **Đã sao lưu ✓**. Thông báo của Phím tắt chưa thay cho việc kiểm tra này.
+
+Chưa có **Family Cloud**, hoặc phím tắt báo lỗi: trong kho ảnh, mở **Cài đặt** → **Cài phím tắt** rồi làm theo màn hình. Nếu iPhone hỏi, chọn **Thay thế**. Không gửi mã của mình cho người khác.
 
 ## 3. Xem và tìm ảnh
 
@@ -78,10 +84,10 @@ Bỏ chọn một người trong danh sách chia sẻ hoặc người đó tự 
 ## 7. Chọn nhiều ảnh, tải về và gửi cho người khác
 
 1. Trong **Thư viện** hoặc một album, bấm **Chọn**. Chạm từng ảnh cần dùng. Có thể bấm **Chọn tất cả**. Bấm **Xong** để thoát chọn.
-2. Bấm **Chia sẻ** → **Lưu vào app Ảnh / Chia sẻ…** nếu có. Chờ chuẩn bị xong rồi bấm **Lưu / Chia sẻ**.
-3. Trong bảng của iPhone, chọn lưu về ứng dụng Ảnh hoặc chọn người, ứng dụng muốn gửi. Nếu báo quá lớn, chọn ít ảnh hơn.
-4. Muốn tải một tệp đang xem, mở **⋯** → **Tải bản gốc**. Đây là bản đã lưu trong kho ảnh.
-5. Muốn tải nhiều ảnh thành một gói, bấm **Chia sẻ** rồi chọn dòng tải có chữ ZIP. Khi chọn một ảnh, dòng đó là **Tải về dạng ZIP**. Với nhiều ảnh, dòng này có thêm số mục đã chọn.
+2. Bấm **Chia sẻ**. Chờ chuẩn bị xong. Bảng của iPhone tự hiện ra. Nếu chưa hiện, bấm **Lưu / Chia sẻ**.
+3. Trong bảng của iPhone, chọn **Lưu hình ảnh** hoặc **Lưu video** để cất vào ứng dụng Ảnh. Hoặc chọn người, ứng dụng muốn gửi. Nếu báo quá lớn, chọn ít ảnh hơn.
+4. Muốn lưu một ảnh đang xem, mở **⋯** → **Lưu vào app Ảnh**. Đây là bản gốc đã lưu trong kho ảnh.
+5. Nếu mở bằng Safari hoặc máy tính, **Chia sẻ** hiện danh sách để chọn: **Lưu vào app Ảnh / Chia sẻ…**, **Tải bản gốc** hoặc tải một gói ZIP.
 6. Muốn tải cả album, mở album → **⋯** → **Tải cả album (ZIP)**.
 
 Tải về không xoá ảnh trên kho ảnh. Một gói ZIP cần được mở ra để lấy từng tệp.
@@ -91,8 +97,8 @@ Tải về không xoá ảnh trên kho ảnh. Một gói ZIP cần được mở
 1. Mở video. Bấm **Cắt**.
 2. Kéo hai cạnh vàng để chọn đầu và cuối đoạn muốn giữ.
 3. Bấm **▶** để xem thử. Chỉnh lại nếu cần.
-4. Bấm **Lưu đoạn** → **Lưu đoạn này vào app Ảnh** nếu có. Chờ xong rồi bấm **Lưu / Chia sẻ** để mở bảng lưu của iPhone.
-5. Hoặc chọn **Tải đoạn này về** để tải đoạn đã chọn. Bấm **Huỷ** nếu không muốn cắt nữa.
+4. Bấm **Lưu đoạn**. Chờ cắt xong. Bảng của iPhone hiện ra, chọn **Lưu video**. Nếu bảng chưa hiện, bấm **Lưu / Chia sẻ**.
+5. Nếu mở bằng Safari hoặc máy tính, chọn **Lưu đoạn này vào app Ảnh** hoặc **Tải đoạn này về**. Bấm **Huỷ** nếu không muốn cắt nữa.
 
 Video gốc không thay đổi. Đoạn cắt được lấy từ bản gốc, không nén lại. Muốn có đoạn này trong kho ảnh, ba mẹ tải đoạn vừa lưu lên như video mới.
 
