@@ -4,17 +4,18 @@ Use this in order on a dedicated x86_64 Lenovo ThinkCentre Tiny, SFF or Tower.
 The system SSD holds Ubuntu, Docker and PostgreSQL. The encrypted main media
 disk needs space for the library, a full recovery staging copy and the
 configured 200 GiB free-space floor. Check the model's bays, connectors and
-power before buying. Set BIOS **Power on after AC loss** and keep the main
-disk's recovery passphrase offline with the owner.
+power before buying. Set BIOS **Power on after AC loss** and keep each disk's
+recovery passphrase offline with the owner.
 
 ## 1. Install and secure Linux
 
 Install Ubuntu Server **24.04 LTS**, a named operator account, SSH, and a reserved
-DHCP address. The default uses an SSD that boots unattended, with the HDD's
-root-only unlock key on it. A passphrase-only encrypted SSD would block boot
-before that key can be read: do not choose it for the parents' unattended host.
-If encrypting the SSD too, separately arrange and test unattended root unlock.
-Debian 12 uses the same storage/Compose steps and Docker's Debian apt repository.
+DHCP address. In guided storage select **Use an entire disk**, **Set up this
+disk as an LVM group** and **Encrypt the LVM group with LUKS** (LUKS2).
+Use a strong recovery passphrase, kept offline with the owner. Root and all
+data volumes must be inside LUKS; only the EFI and boot partitions remain
+unencrypted. Put swap inside the encrypted LVM group or use a swapfile on the
+encrypted root. Enable TPM 2.0 and Secure Boot in UEFI before installation.
 
 From the operator's SSH session, after verifying public-key login in a second
 terminal (keep the first open), run:
@@ -45,6 +46,63 @@ sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.ta
 Do not forward SSH or the database from the router. Docker-published ports can
 bypass ufw; this deployment publishes only the Tailscale peer UDP port to all
 interfaces. The database and operator dashboards keep their loopback bindings.
+
+### Enable unattended SSD unlock
+
+At the physical console, reboot after the upgrades above and verify the
+installer passphrase works. On Ubuntu 24.04, the default initramfs-tools
+does not handle systemd's TPM2 crypttab option. Switch to dracut from the
+Ubuntu repositories; review the removal of initramfs-tools.
+
+```bash
+lsblk -o NAME,TYPE,FSTYPE,UUID,MOUNTPOINTS
+swapon --show
+sudo cat /etc/crypttab
+read -r -p 'LUKS partition of the system SSD (/dev/disk/by-uuid/…): ' SYSTEM_LUKS
+sudo cryptsetup isLuks --type luks2 "$SYSTEM_LUKS" || exit 1
+sudo cryptsetup open --type luks2 --test-passphrase "$SYSTEM_LUKS" || exit 1
+sudo apt-get install dracut tpm2-tools || exit 1
+sudo systemd-cryptenroll --tpm2-device=list
+sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$SYSTEM_LUKS" || exit 1
+sudoedit /etc/crypttab
+```
+
+Verify root and any swap have LUKS ancestry (for a swapfile check its
+containing filesystem). In crypttab, preserve the installer root mapping
+name and UUID, keep the third field `none`, and append `tpm2-device=auto`
+to its options (for example, `luks,tpm2-device=auto`).
+
+```bash
+sudo tee /etc/dracut.conf.d/tpm2.conf >/dev/null <<'EOF'
+hostonly="yes"
+add_dracutmodules+=" systemd crypt lvm tpm2-tss "
+EOF
+sudo dracut --force --regenerate-all || exit 1
+sudo update-grub || exit 1
+sudo lsinitrd -m "/boot/initrd.img-$(uname -r)"
+sudo lsinitrd -f /etc/crypttab "/boot/initrd.img-$(uname -r)"
+```
+
+Confirm the image includes the crypt, lvm and tpm2-tss modules and the edited
+root crypttab entry. Run `sudo reboot` and confirm SSH is reachable without
+a passphrase. If TPM unlock fails after a firmware or Secure Boot change,
+enter the SSD recovery passphrase at the console. After verifying the change
+was intended, set `SYSTEM_LUKS` again to the same LUKS partition and re-enroll:
+
+```bash
+sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 "$SYSTEM_LUKS" || exit 1
+sudo dracut --force --regenerate-all || exit 1
+sudo update-grub || exit 1
+sudo reboot
+```
+
+Keep the passphrase slot. TPM unlock protects a disk removed from the host,
+not a running or stolen computer that can boot itself. For protection against
+that unattended boot, skip TPM enrollment and type the passphrase at each
+boot; if already enrolled, remove the TPM slot and crypttab option, rebuild
+the initramfs and test passphrase-only boot. See
+[systemd-cryptenroll](https://manpages.ubuntu.com/manpages/noble/man1/systemd-cryptenroll.1.html)
+and [dracut](https://manpages.ubuntu.com/manpages/noble/man8/dracut.8.html).
 
 ## 2. Install Docker Engine and Compose
 
@@ -117,14 +175,10 @@ the Docker boot gate below still refuses to serve without the checked mount.
 Preflight requires the actual mountpoint, ext4 UUID, active LUKS ancestry, free
 space and `PHOTO_MEDIA_HOST_ROOT` below that mount. It never unlocks a disk.
 
-Test unattended unlock after a power cut. Disk encryption protects the HDD on
-its own. The system SSD holds the unlock key, database and configuration.
-For optional TPM2 unlock, check hardware and systemd support, keep the recovery
-slot, and test both TPM unlock and the recovery passphrase before retiring the
-keyfile slot. Move the keyfile out of `/etc/cryptsetup-keys.d` to test TPM unlock.
-See systemd's
-[crypttab](https://www.freedesktop.org/software/systemd/man/255/crypttab.html)
-and [systemd-cryptenroll](https://www.freedesktop.org/software/systemd/man/255/systemd-cryptenroll.html).
+Test unattended unlock after a power cycle. The HDD keyfile, database, media
+key and restic password on the LUKS2-encrypted SSD are protected at rest.
+Never copy disk unlock keys into the unencrypted boot partition or initramfs;
+check rebuilt images with `lsinitrd` after kernel updates.
 
 ## 4. Install this repository and configure the host
 
@@ -221,12 +275,16 @@ sudo make add-drive
 sudo make host-preflight
 ```
 
-Choose `photos` or `backup` and a name such as `ssd1` or `backup1`. The tool
-keeps existing ext4 and XFS filesystems. Formatting erases the selected device,
-creates plain ext4 and requires typing the displayed serial or device name.
-A named drive mounts by filesystem
-UUID below its role's parent. While it is absent, the application user cannot
-write to its mount point. SMART checks are enabled when supported.
+Choose `photos` or `backup` and a name such as `ssd1` or `backup1`. Formatting
+erases the selected device, requires typing its serial or device name and
+creates ext4 inside LUKS2. The tool displays a recovery passphrase once and
+requires typing it back before formatting. Keep it offline; moving the drive
+to another computer requires it. The host uses a root-only keyfile on the SSD
+for automatic unlock. Plain ext4/XFS is refused unless explicitly erased and
+reformatted; existing ext4/XFS inside LUKS2 is preserved.
+A named drive mounts by inner filesystem UUID below its role's parent.
+While it is absent, the application user cannot write to its mount point.
+SMART checks are enabled when supported.
 
 For photos, open **Admin → Drives** and choose **Use this drive**. For backup,
 configure the named location and verify a test backup and restore. See the
@@ -402,7 +460,7 @@ and restic repository, in addition to the restic password:
 | `REFRESH_RETRY_ENCRYPTION_KEY_BASE64` | Stored successor refresh tokens from lost-response retries cannot be decrypted; affected devices may need to sign in again. It does not encrypt all refresh-session rows (`internal/account/http_api.go`). |
 | `LOGIN_THROTTLE_HMAC_KEY_BASE64` | Persisted login-throttle identifiers no longer match; rate-limit history continuity is lost (`internal/account/http_api.go`). Preserve it on a move; a replacement does not decrypt user data. |
 | Private signing PEM + `MANIFEST_SIGNING_KEY_ID`, public-key history and independently held trust fingerprints | Old signatures remain verifiable with their public keys. Losing the private key prevents signing under that identity; rotate deliberately, retain old public keys/trust, and keep the manifest history's backed-up DB/files (`cmd/manifest/main.go`). |
-| LUKS recovery passphrase (optionally a header backup kept securely) | Without any working key slot/unlock key, the HDD cannot be decrypted. Do not rely solely on the SSD keyfile. |
+| LUKS recovery passphrase of every disk (optionally a header backup kept securely) | Without any working key slot/unlock key, that disk cannot be decrypted. Do not rely solely on the SSD keyfile. |
 
 Keep the raw Shortcut upload key on the phone or in its secure password store.
 If lost, issue a replacement and update the Shortcut.

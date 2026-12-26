@@ -152,14 +152,15 @@ type Place struct {
 }
 
 type Usage struct {
-	PhotoCount  int64
-	PhotoBytes  int64
-	VideoCount  int64
-	VideoBytes  int64
-	TrashCount  int64
-	TrashBytes  int64
-	HiddenCount int64
-	QuotaBytes  *int64
+	PhotoCount   int64
+	PhotoBytes   int64
+	VideoCount   int64
+	VideoBytes   int64
+	TrashCount   int64
+	TrashBytes   int64
+	HiddenCount  int64
+	QuotaBytes   *int64
+	AdminResetAt *time.Time
 }
 
 // Counts are item counts for the smart albums.

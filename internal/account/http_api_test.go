@@ -43,7 +43,37 @@ func (repository *memoryAccountRepository) RevokeDeviceSession(_ context.Context
 	return ErrInvalidCredentials
 }
 
+func (repository *memoryAccountRepository) ChangePassword(_ context.Context, userID, sessionID, currentHash, newHash string) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	if repository.user.ID != userID {
+		return ErrInvalidCredentials
+	}
+	if repository.user.PasswordHash != currentHash {
+		return ErrPasswordChanged
+	}
+	active := false
+	for _, id := range repository.sessions {
+		if id == sessionID {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return ErrInvalidCredentials
+	}
+	repository.user.PasswordHash = newHash
+	for hash, id := range repository.sessions {
+		if id != sessionID {
+			delete(repository.sessions, hash)
+		}
+	}
+	return nil
+}
+
 func (repository *memoryAccountRepository) ActiveUserByEmail(_ context.Context, email string) (User, error) {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
 	if strings.EqualFold(email, repository.user.Email) {
 		return repository.user, nil
 	}
