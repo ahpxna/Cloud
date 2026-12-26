@@ -1,14 +1,11 @@
 # ThinkCentre: from bare server to the family library
 
 Use this in order on a dedicated x86_64 Lenovo ThinkCentre Tiny, SFF or Tower.
-The SSD holds Ubuntu, `/opt/family-photo-cloud`, Docker and PostgreSQL; the HDD
-holds media. Tiny models may lack a 3.5-inch bay: check the exact model, power
-and SATA connectors before buying. Prefer internal SATA and a CMR HDD, not SMR.
-USB needs a reliable powered enclosure, cooling and SMART pass-through. A UPS
-is useful. Size the HDD for the library, a full extra recovery staging copy,
-and at least the configured 200 GiB free-space floor. Set BIOS **Power on after
-AC loss**. The default below unlocks the media HDD without anyone typing after
-a power cut. Keep its recovery passphrase offline with the owner.
+The system SSD holds Ubuntu, Docker and PostgreSQL. The encrypted main media
+disk needs space for the library, a full recovery staging copy and the
+configured 200 GiB free-space floor. Check the model's bays, connectors and
+power before buying. Set BIOS **Power on after AC loss** and keep the main
+disk's recovery passphrase offline with the owner.
 
 ## 1. Install and secure Linux
 
@@ -25,7 +22,7 @@ terminal (keep the first open), run:
 ```bash
 sudo apt-get update
 sudo apt-get upgrade
-sudo apt-get install unattended-upgrades openssh-server ufw chrony ca-certificates curl git make restic rclone smartmontools cryptsetup parted jq nano openssl
+sudo apt-get install unattended-upgrades openssh-server ufw chrony ca-certificates curl git make restic rclone smartmontools cryptsetup parted jq nano openssl e2fsprogs util-linux python3
 sudo dpkg-reconfigure -plow unattended-upgrades
 sudo install -m 0644 /dev/stdin /etc/ssh/sshd_config.d/00-family-photo.conf <<'EOF'
 PasswordAuthentication no
@@ -120,22 +117,12 @@ the Docker boot gate below still refuses to serve without the checked mount.
 Preflight requires the actual mountpoint, ext4 UUID, active LUKS ancestry, free
 space and `PHOTO_MEDIA_HOST_ROOT` below that mount. It never unlocks a disk.
 
-After AC returns, BIOS starts the machine, the SSD boots, crypttab reads the
-keyfile, and fstab mounts the unlocked mapper before Docker passes its gate.
-Test a reboot without typing and a missing-HDD boot before handing over. This
-protects an **HDD leaving the house alone** for warranty return, disposal or
-drive theft. It does **not** protect against the whole machine being stolen:
-the internal SSD carries the unlock key, database and configuration secrets.
-
-Optional upgrade, **not verified on ThinkCentre hardware**: enroll a TPM2 slot
-with `sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$MEDIA_PART"`.
-After checking the installed systemd/TPM support, replace the crypttab keyfile
-field with `none` and options with `luks,nofail,tpm2-device=auto,x-systemd.device-timeout=15s`.
-The keyfile must also leave `/etc/cryptsetup-keys.d` (systemd can discover a
-matching file there automatically); retire its LUKS slot only after a successful
-TPM boot and a tested recovery passphrase. Keep recovery available across
-firmware/Secure Boot changes; TPM policy and root-SSD encryption need their own
-review before claiming protection against whole-machine theft. See systemd's
+Test unattended unlock after a power cut. Disk encryption protects the HDD on
+its own. The system SSD holds the unlock key, database and configuration.
+For optional TPM2 unlock, check hardware and systemd support, keep the recovery
+slot, and test both TPM unlock and the recovery passphrase before retiring the
+keyfile slot. Move the keyfile out of `/etc/cryptsetup-keys.d` to test TPM unlock.
+See systemd's
 [crypttab](https://www.freedesktop.org/software/systemd/man/255/crypttab.html)
 and [systemd-cryptenroll](https://www.freedesktop.org/software/systemd/man/255/systemd-cryptenroll.html).
 
@@ -166,6 +153,9 @@ PHOTO_MEDIA_HOST_ROOT=/srv/family-photo/media
 PHOTO_MEDIA_MOUNT=/srv/family-photo
 PHOTO_MEDIA_DEVICE_UUID=REPLACE_WITH_EXT4_UUID
 PHOTO_MEDIA_MIN_FREE_GIB=200
+PHOTO_VOLUMES_HOST_ROOT=/mnt/family-photos
+PHOTO_VOLUMES_PROPAGATION=rslave
+PHOTO_BACKUP_HOST_ROOT=/mnt/family-backup
 PHOTO_MIN_FREE_BYTES=214748364800
 RESTORE_LIVE_DIR=/srv/family-photo/recovery-stage
 ```
@@ -183,6 +173,7 @@ chmod 600 .env
   load_dotenv .env
   sudo install -d -o "$PHOTO_UID" -g "$PHOTO_GID" -m 0700 "${INTEGRITY_REPORT_DIR:-.data/integrity-reports}"
 )
+sudo make add-drive DRIVE_ARGS=--prepare
 sudo make host-preflight
 make config
 ```
@@ -196,29 +187,67 @@ sudo mkdir -p /etc/systemd/system/docker.service.d
 sudo tee /etc/systemd/system/docker.service.d/family-photo-media.conf >/dev/null <<'EOF'
 [Unit]
 RequiresMountsFor=/srv/family-photo
+RequiresMountsFor=/mnt/family-photos /mnt/family-backup
 
 [Service]
-ExecStartPre=/usr/bin/make -C /opt/family-photo-cloud host-preflight
+ExecStartPre=/usr/bin/make -C /opt/family-photo-cloud host-preflight PREFLIGHT_ARGS=--startup
 EOF
 sudo systemctl daemon-reload
 ```
 
-This intentionally gates **all Docker workloads** on this dedicated machine.
-At the next reboot, Docker must wait for the encrypted disk and a successful
-preflight. Test that boot before handing it to parents; also test a planned
-boot with the HDD disconnected, then reconnect/unlock, `sudo mount -a`,
-`sudo make host-preflight`, and `sudo systemctl restart docker`. Inspect
-`journalctl -u docker -b` for the gate. Do not start Docker manually around the
-gate or hot-unplug the HDD while running. A disk removed after Docker started
-is an incident: stop the stack and restore the mount before restarting it.
+This gates all Docker workloads on the dedicated host. The encrypted main disk
+and both shared parent mounts must be ready. An absent optional drive is
+allowed at startup when its underlying directory is protected. Manual
+preflight checks every configured drive and tests writing and hard links as
+the application user. Before handoff, test a normal reboot and a planned boot
+with one optional drive disconnected. Use `journalctl -u docker -b` to inspect
+the gate. If the main drive goes offline during operation, stop the stack and
+restore the mount before restarting Docker.
+
+### Add a photo or backup drive
+
+A 2 TB SSD is a practical starting size for extra photos. Use a second
+physical disk for backups so one disk failure cannot take both copies. For USB,
+use a reliable USB 3 cable and enclosure with adequate power, cooling and
+SMART pass-through. If the drive disappears at idle, check `journalctl -k` for
+resets, then check power, cable and enclosure sleep settings. Check `lsusb -t`
+for UAS and consider a per-device fallback only for a confirmed bridge issue.
+
+Plug in the drive and run from the repository:
+
+```bash
+sudo make add-drive DRIVE_ARGS=--dry-run
+sudo make add-drive
+sudo make host-preflight
+```
+
+Choose `photos` or `backup` and a name such as `ssd1` or `backup1`. The tool
+keeps existing ext4 and XFS filesystems. Formatting erases the selected device,
+creates plain ext4 and requires typing the displayed serial or device name.
+A named drive mounts by filesystem
+UUID below its role's parent. While it is absent, the application user cannot
+write to its mount point. SMART checks are enabled when supported.
+
+For photos, open **Admin → Drives** and choose **Use this drive**. For backup,
+configure the named location and verify a test backup and restore. See the
+[backup and restore runbook](backup-restore.md). For an existing deployment,
+recreate the affected services once after introducing the shared parent bind
+mounts and `rslave` settings. Subsequent child mounts can appear without that
+recreation.
 
 ## 5. Freeze the Mac and move the library
 
-Use an initialized encrypted restic repository reachable by both hosts: a local
-USB repository is fastest for this move; Google Drive is described in
-[backup-restore: Google Drive](backup-restore.md#google-drive-off-site-repository).
-Do not copy `.data/postgres` from arm64 to x86_64. Recovery uses `pg_dump` and
-`pg_restore`, with this repo's bootstrap/migration/grant path.
+Before using the main-media restic workflow below, drain any extra Mac photo
+drives in **Admin → Drives** and verify the main drive can hold the library.
+Keep the Mac and its disks intact through verification. After restore, attach
+optional Linux drives using the steps above. When moving an existing Linux
+photo drive, keep its assigned name, marker and numeric service UID/GID. For a
+library that cannot fit on the main drive, prepare and test a multi-drive restore using
+[backup and restore](backup-restore.md) before freezing uploads.
+
+Use an encrypted restic repository reachable by both hosts, such as local USB
+or [Google Drive](backup-restore.md#google-drive-off-site-repository).
+Transfer PostgreSQL with the logical dump and restore below.
 
 For a **new USB repository**, first mount an encrypted removable disk on the
 Mac and choose absolute paths for `RESTIC_REPOSITORY` and
@@ -233,9 +262,8 @@ protected file with mode 0600, keep an offline copy, then initialize once:
 )
 ```
 
-Do not run `init` against an existing repository or replace its password.
-On Linux the USB mount path may differ: adjust only
-the repository/password paths, keeping the same repository and password.
+For an existing repository, keep its password and adjust the mount path on
+Linux as needed.
 
 On the **Mac**, in its existing repo directory, record the current revision,
 user count and live asset count. Disable any host backup/integrity schedules
@@ -286,18 +314,10 @@ make backup
 docker compose --profile gateway --profile tailnet down
 ```
 
-Use the repo's configured DB/user if changed from `photo_cloud`. Do not run
-`tailnet-up` on the Mac again during or after the move. Keep its stopped disk
-intact until the ThinkCentre is proven; never operate both with the same node
-state. `backup` restarts a gateway only if it was running when backup began.
-
-The restic snapshot contains the dump, **all media** (including staging,
-quarantine and originals), manifests, audit exports and public keyring. It
-does **not** contain `.env`, the private signing key, standalone public key,
-trust fingerprint file, or `.data/tailscale`. Make a separate protected recovery
-kit on an encrypted removable disk, after the Mac is stopped. Never put these
-files in Git or send them through chat. Keep the independent fingerprint file
-outside restic and outside the restore staging directory.
+Use the configured DB and user where they differ from `photo_cloud`. Leave the
+Mac node stopped. The snapshot contains the dump, main media, manifests, audit
+exports and public keyring. Keep the separate recovery kit on encrypted storage
+and its independent trust fingerprints outside restic and the restore stage.
 
 Transfer over **SSH on the LAN**, after checking the server's SSH host-key
 fingerprint at its console. On the ThinkCentre, create a private incoming
@@ -337,25 +357,17 @@ plus stopped Tailscale state; it does not copy PostgreSQL:
 )
 ```
 
-The temporary Mac copies are deleted on exit; retain a separate deliberate
-offline recovery kit as listed below. Deletion is not guaranteed secure erasure
-on SSDs: use encrypted transfer storage and never leave plaintext archives.
-
-On the **ThinkCentre**, use the reviewed code revision compatible with that
-snapshot. Keep its freshly generated **database passwords**. Securely edit its
-`.env`, preserving the Mac's exact `ACCESS_TOKEN_HMAC_KEY_BASE64`,
+On the **ThinkCentre**, use a code revision compatible with the snapshot and
+keep its new database role passwords. Edit its `.env` locally to preserve the
+Mac's exact `ACCESS_TOKEN_HMAC_KEY_BASE64`,
 `LOGIN_THROTTLE_HMAC_KEY_BASE64`, `MFA_ENCRYPTION_KEY_BASE64`,
 `REFRESH_RETRY_ENCRYPTION_KEY_BASE64`, `MANIFEST_SIGNING_KEY_ID`,
-`TAILSCALE_HOSTNAME` and `CANONICAL_HOST`. Losing the MFA encryption key locks
-out enrolled users. Do not blindly replace the host `.env` with the Mac's paths.
-Use `nano .env .migration-secrets/.env.reference` locally, then `chmod 600 .env`.
+`TAILSCALE_HOSTNAME` and `CANONICAL_HOST`. Keep the Linux paths and mode 0600.
 
 Copy the private signing key and standalone public key into the configured
 `MANIFEST_KEY_HOST_PATH`/`MANIFEST_PUBLIC_KEY_HOST_PATH`. Copy the **contents**
 of the stopped Mac's `.data/tailscale` into `/opt/family-photo-cloud/.data/tailscale`.
-Keep state owned by `PHOTO_UID:PHOTO_GID`, directory mode 0700 and private key
-mode 0600. Leave the **public-keyring destination empty**: restore-live restores
-it from restic and checks it against the separately transferred fingerprints.
+Leave the public-keyring destination empty for the verified restore.
 Put `RESTIC_PASSWORD_FILE` and `MANIFEST_TRUST_FINGERPRINTS_FILE` at their new
 protected absolute paths, outside the restore stage. Set the same
 `RESTIC_REPOSITORY` and the recorded `RESTORE_SNAPSHOT` ID in `.env`. For the
@@ -398,20 +410,12 @@ and restic repository, in addition to the restic password:
 | Private signing PEM + `MANIFEST_SIGNING_KEY_ID`, public-key history and independently held trust fingerprints | Old signatures remain verifiable with their public keys. Losing the private key prevents signing under that identity; rotate deliberately, retain old public keys/trust, and keep the manifest history's backed-up DB/files (`cmd/manifest/main.go`). |
 | LUKS recovery passphrase (optionally a header backup kept securely) | Without any working key slot/unlock key, the HDD cannot be decrypted. Do not rely solely on the SSD keyfile. |
 
-The database dump already contains password hashes, refresh-session hashes and
-Shortcut upload-key hashes; it contains no recoverable raw Shortcut key. Keep
-that raw key on the phone/in its secure password store, or issue a replacement
-and update the Shortcut if lost (`internal/account/upload_keys.go`). Database
-role passwords may be newly generated for an **empty** restored database using
-bootstrap/grants; they are not needed to decrypt the dump. Do not rotate them
-casually on an initialized database.
+Keep the raw Shortcut upload key on the phone or in its secure password store.
+If lost, issue a replacement and update the Shortcut.
 
-Tailscale state is useful for preserving the node identity, not for decrypting
-photos: if lost, authorize a new node (a new auth key can be issued), and possibly
-choose a new name and update bookmarks/Shortcuts. Retire the old node in the
-admin console. Preserve the stopped state for a seamless move; never run two
-copies. `make tailnet-up` checks for its state or an auth key, and `compose.yaml`
-mounts it at `TS_STATE_DIR`.
+Preserve the stopped Tailscale state to keep the same node and HTTPS name. If
+the state is lost, authorize a new node, retire the old one in the admin console
+and update bookmarks and Shortcuts as needed.
 
 ```bash
 cd /opt/family-photo-cloud
@@ -420,23 +424,13 @@ make config
 sudo make restore-live
 ```
 
-It refuses any nonempty database/media/manifests/audit/keyring destination,
-refuses a running stack, restores a logical PostgreSQL dump, runs the normal
-migrations/grants, rehashes every live original, authenticates the restored
-public keys, and verifies **every** signed manifest (including the newest).
-It rehashes final media through `scrub` and starts a healthy gateway only after
-verification. Look for `PASS live restore`. No force/overwrite option exists.
-Before recovery starts, it rejects missing required gateway/database secrets,
-signing identity/key files, restic password or independent trust file, naming
-only the missing setting. It never transfers secrets from a backup or prints
-their values; supply the independent kit first. Nonempty but incorrect keys
-still require the post-move sign-in/integrity checks.
-On FAIL it stops its PostgreSQL and retains partial data and staging evidence;
-investigate, then choose fresh empty destinations rather than retry over them.
-Staging needs a full extra library's free space **in addition to the configured
-free-space floor**, and remains until you explicitly
-remove the exact recovery-stage directory after acceptance (it contains a
-plaintext database dump, so keep it on encrypted storage).
+Recovery requires a stopped stack, empty destination directories and the
+independent recovery kit. It restores PostgreSQL, checks the hashes of every
+live original and verifies every signed manifest before starting the gateway.
+Look for `PASS live restore`. On failure it retains staging and partial data
+for diagnosis. Use fresh empty destinations for a retry. Keep the plaintext
+staging dump on encrypted storage and clear the recovery-stage directory after
+acceptance.
 
 For a **new empty library**, skip recovery. With the default key path and no
 existing key, create it once, then start the gateway and provision each parent:
@@ -471,41 +465,43 @@ make list-users
 docker compose exec -T postgres psql -U photo_cloud -d photo_cloud -At -c 'SELECT count(*) FROM assets WHERE deleted_at IS NULL'
 ```
 
-Compare users and count to the Mac, sign in from a phone, open `/app/`, play a
-video and download an original. Check the original's SHA-256 against the Mac's
-record. Same `.data/tailscale` state preserves the same HTTPS node name, so
-parents' bookmarks and Shortcuts keep working. In the admin console disable
-**key expiry** on the server node. Test both Wi-Fi and cellular with Tailscale
-enabled on the phone, as described in the family runbook.
-
-`status`/`ping` should show `direct <address>:<port>` once peers exchange traffic,
-not only `via DERP`. The override retains non-internal `tunnel-egress`, so its
-published UDP port works with Docker bridge networking. Allow outbound UDP,
-DNS and HTTPS; if NAT prevents direct paths, reserve the server's LAN address
-and forward **UDP 41641 only** at the router. Carrier-grade/symmetric NAT or
-the phone's network can still require DERP; publishing a port cannot guarantee
-a direct path. See [Tailscale's connection types](https://tailscale.com/docs/reference/connection-types).
+Compare account and live asset counts with the Mac. From a phone on Wi-Fi and
+cellular, sign in, open `/app/`, play a video and download an original. Compare
+its SHA-256 with the Mac's record. Disable **key expiry** on the server node.
+If Tailscale relies on DERP, check outbound UDP, DNS and HTTPS. If forwarding
+is needed, reserve the LAN address and forward UDP 41641 only. See
+[Tailscale's connection types](https://tailscale.com/docs/reference/connection-types).
 
 ## 7. Off-site backups and schedules
 
-Complete [Google Drive setup and first backup/drill](backup-restore.md#google-drive-off-site-repository)
-before enabling timers. Keep the restic password and manifest fingerprints
-offline too. Then:
+For a library using extra photo drives, configure the drive-aware worker and
+verify a restore as described in [backup and restore](backup-restore.md). Keep
+the restic password and manifest fingerprints offline.
 
 ```bash
 sudo make install-systemd
-sudo systemctl enable --now family-photo-cloud-integrity.timer family-photo-cloud-backup.timer family-photo-cloud-session-maintenance.timer
+sudo systemctl enable --now family-photo-cloud-integrity.timer family-photo-cloud-session-maintenance.timer
 systemctl list-timers 'family-photo-cloud-*'
-systemctl status family-photo-cloud-backup.timer
-sudo journalctl -u family-photo-cloud-backup.service -u family-photo-cloud-integrity.service -u family-photo-cloud-session-maintenance.service --since yesterday
 ```
 
-Schedules use host local time: backup daily 02:10 (+0–15 min), integrity Sunday
-03:20 (+0–20 min), session maintenance daily 04:10 (+0–15 min). Backup and
-integrity share a lock; an overlap fails rather than producing mixed evidence.
-Review failures the next morning, especially after large initial uploads.
+The legacy restic timer covers the main drive. For a library kept entirely
+on main, enable `family-photo-cloud-backup.timer` after the
+[first backup and restore drill](backup-restore.md#google-drive-off-site-repository).
+The host schedules use local time. Review failures after large initial uploads.
 
 ## 8. Day 2 and parent handoff
+
+To replace a readable photo drive, attach the replacement under a new name and
+activate it first. In **Admin → Drives**, choose **Remove drive** for the old
+disk and let it drain. Verify `sudo make drives-status` shows it as emptied and
+released. Then run `sudo make add-drive DRIVE_ARGS='--remove ssd1'`, confirm the
+name and unplug after it unmounts. For a failed photo disk, leave its assignment
+in place and recover the originals from a verified backup before changing
+storage assignments. Contact the operator if the panel cannot drain it.
+
+For a backup disk, switch its backup target in the panel and verify a restore
+from the replacement. Then remove the old disk's host assignment with the same
+command, using its backup name.
 
 Monthly: check `df -h / /srv/family-photo`, `sudo smartctl --scan-open`, then
 `sudo smartctl -a "$MEDIA_DISK"` (re-enter the by-id path after a new shell).
