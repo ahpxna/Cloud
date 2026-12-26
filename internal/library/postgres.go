@@ -1279,7 +1279,7 @@ func (s *PostgresStore) PendingMetadata(ctx context.Context, version int, limit 
 	rows, err := s.pool.Query(ctx, `
         SELECT id::text, owner_id::text, storage_key, media_type FROM assets
         WHERE deleted_at IS NULL AND metadata_version < $1
-        ORDER BY created_at, id LIMIT $2`, version, limit)
+        ORDER BY metadata_version, created_at, id LIMIT $2`, version, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1315,6 +1315,12 @@ func (s *PostgresStore) SaveMetadata(ctx context.Context, assetID string, versio
 		assetID, meta.CapturedAt, nullablePositive(meta.Width), nullablePositive(meta.Height),
 		nullablePositive(meta.DurationMS), meta.LivePhotoID, meta.Subtype, meta.Latitude, meta.Longitude,
 		string(details), version)
+	return err
+}
+
+func (s *PostgresStore) SkipMetadata(ctx context.Context, assetID string, version int) error {
+	_, err := s.pool.Exec(ctx, `
+        UPDATE assets SET metadata_version = $2 WHERE id = $1::uuid AND deleted_at IS NULL`, assetID, version)
 	return err
 }
 

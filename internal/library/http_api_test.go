@@ -436,7 +436,7 @@ func TestThumbnailIsValidatedReencodedAndListed(t *testing.T) {
 	}
 	served := fixture.serve(http.MethodGet, "/v1/assets/a1/thumbnail", ownerA, nil)
 	if served.Code != http.StatusOK || served.Header().Get("Content-Type") != "image/jpeg" ||
-		served.Header().Get("Cache-Control") != thumbnailCacheControl {
+		served.Header().Get("Cache-Control") != previewCacheControl {
 		t.Fatalf("served thumbnail = %d %v", served.Code, served.Header())
 	}
 	if bytes.Equal(served.Body.Bytes(), sent) {

@@ -11,14 +11,18 @@
 const CREDENTIAL_KEY = "fpc.credential.v1";
 const PREFS_KEY = "fpc.prefs.v1";
 const ACTIVITY_SEEN_KEY = "fpc.activity-seen.v1";
-const PAGE_SIZE = 60;
+const PAGE_SIZE = 100;
 const TICKET_MAX_AGE_MS = 8 * 60 * 1000;
+// A grid kept from earlier is reloaded before its thumbnail tickets run out.
+const GRID_MAX_AGE_MS = 50 * 60 * 1000;
 const SUBTLE_HASH_LIMIT = 128 * 1024 * 1024;
 // Files from older uploads have no Live Photo identifier: a still and a video
 // with the same base name uploaded close together are one Live Photo.
 const LIVE_PAIR_WINDOW_MS = 10 * 60 * 1000;
-// Previews for formats the server cannot decode (HEIC, video) are rendered
-// once by the owner's browser, uploaded, and reused by every device.
+// Thumbnails the server cannot render (videos, rare photo formats) are made
+// once by the owner's browser, uploaded, and reused by every device. A photo
+// younger than this may still be waiting for the server.
+const SERVER_PREVIEW_WAIT_MS = 10 * 60 * 1000;
 const THUMBNAIL_MAX_SIDE = 400;
 const THUMBNAIL_CONCURRENCY = 2;
 const MIN_CLIP_SECONDS = 0.5;
@@ -260,8 +264,55 @@ async function apiJSON(path, method = "GET", body) {
   }
   const response = await api(path, options);
   if (!response.ok) throw new Error(await problemText(response));
+  if (method !== "GET" && /^\/v1\/(assets|albums)/.test(path)) noteLibraryChange();
   if (response.status === 204) return null;
   return response.json();
+}
+
+// The server takes at most this many assets in one request.
+const MAX_BATCH = 1000;
+
+// inBatches sends any number of assets, one request after another.
+async function inBatches(ids, send) {
+  for (let start = 0; start < ids.length; start += MAX_BATCH) await send(ids.slice(start, start + MAX_BATCH));
+}
+
+// addToAlbum returns how many of the assets were not in the album yet.
+async function addToAlbum(album, ids) {
+  let added = 0;
+  await inBatches(ids, async (batch) => {
+    added += (await apiJSON("/v1/albums/" + album.id + "/assets", "POST", { ids: batch })).changed;
+  });
+  return added;
+}
+
+// Grids loaded before a change reload when they are shown again. The one on
+// screen has already applied the change itself.
+let libraryChanges = 0;
+let recountTimer = null;
+
+function noteLibraryChange() {
+  const shown = activeCollection();
+  if (shown && shown.changes === libraryChanges) shown.changes += 1;
+  libraryChanges += 1;
+  clearTimeout(recountTimer);
+  recountTimer = setTimeout(recount, 300);
+}
+
+// recount refreshes how many photos the heading on screen says there are.
+async function recount() {
+  if (!$("view-library").hidden) return library.updateCount();
+  const { route, album, place } = collectionView;
+  if ($("view-collection").hidden || !(album || place)) return;
+  try {
+    const latest = album ? await apiJSON("/v1/albums/" + encodeURIComponent(album.id))
+      : (await apiJSON("/v1/places")).places.find((candidate) => candidate.cell === place.cell) || { count: 0 };
+    if (collectionView.route !== route) return;
+    if (album) renderAlbumHeader(Object.assign(album, latest));
+    else $("collection-subtitle").textContent = plural(latest.count, "mục");
+  } catch {
+    // The old count stays until the next visit.
+  }
 }
 
 const problemMessages = {
@@ -275,6 +326,7 @@ const problemMessages = {
   upload_busy: "Chưa dừng kịp, thử lại sau vài giây.",
   upload_not_cancellable: "Lượt tải này không dừng được.",
   clip_unsupported: "Không cắt được định dạng video này. Hãy tải cả video.",
+  invalid_ids: "Có mục không hợp lệ, hoặc chọn quá nhiều mục một lúc.",
   too_many_downloads: "Đang chuẩn bị quá nhiều lượt tải, thử lại sau một phút.",
 };
 
@@ -299,6 +351,12 @@ function handleError(error, target) {
 
 // ---------------------------------------------------------------- toast & sheet
 
+// setIcon changes the icon of a button.
+function setIcon(id, name) {
+  const icon = $(id).querySelector(".icon");
+  if (!icon.classList.contains("icon-" + name)) icon.replaceWith(iconNode(name));
+}
+
 let toastTimer = null;
 
 function toast(message) {
@@ -315,6 +373,7 @@ let sheetOnClose = null;
 
 function openSheet(title, ...content) {
   closeSheet();
+  $("toast").hidden = true;
   $("sheet-title").textContent = title;
   $("sheet-body").replaceChildren(...content.flat().filter(Boolean));
   $("sheet-backdrop").hidden = false;
@@ -344,18 +403,58 @@ function menu(entries) {
         el(
           "button",
           {
-            class: (entry.destructive ? "destructive " : "") + (entry.checked ? "checked" : ""),
+            class: entry.destructive ? "destructive" : "",
             onclick: () => {
               if (!entry.keepOpen) closeSheet();
               entry.action();
             },
           },
           el("span", { text: entry.label }),
-          entry.icon && !entry.checked ? el("span", { class: "menu-icon", text: entry.icon }) : null,
+          entry.checked || entry.icon ? iconNode(entry.checked ? "check" : entry.icon) : null,
         ),
       ),
     ),
   );
+}
+
+// askConfirm asks before something is deleted; closing the sheet means no.
+function askConfirm(title, message, label) {
+  return new Promise((resolve) => {
+    let confirmed = false;
+    openSheet(title,
+      el("p", { class: "muted", text: message }),
+      el("button", { class: "primary destructive", onclick: () => {
+        confirmed = true;
+        closeSheet();
+      } }, label),
+      el("button", { class: "secondary", onclick: closeSheet }, "Huỷ"));
+    sheetOnClose = () => resolve(confirmed);
+  });
+}
+
+// The sheet can be pulled down by its header to close it.
+function enableSheetDrag() {
+  const head = document.querySelector(".sheet-head");
+  const sheet = $("sheet");
+  let start = null;
+  const move = (distance) => sheet.style.setProperty("transform", distance > 0 ? "translateY(" + distance + "px)" : "none");
+  head.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("button")) return;
+    start = event.clientY;
+    head.setPointerCapture(event.pointerId);
+  });
+  head.addEventListener("pointermove", (event) => {
+    if (start !== null) move(event.clientY - start);
+  });
+  const finish = (event) => {
+    if (start === null) return;
+    const distance = event.clientY - start;
+    start = null;
+    move(0);
+    if (event.type === "pointerup" && distance > 80) closeSheet();
+  };
+  head.addEventListener("pointerup", finish);
+  head.addEventListener("pointercancel", finish);
 }
 
 function askText(title, label, value = "", placeholder = "") {
@@ -387,9 +486,7 @@ function askText(title, label, value = "", placeholder = "") {
 
 // ---------------------------------------------------------------- navigation
 
-const tabViews = { library: "library", albums: "albums", shared: "shared", uploads: "uploads", settings: "settings" };
 let currentRoute = { name: "library", arg: "" };
-let routeTab = "library";
 let uploadsTimer = null;
 let lastAutoRefresh = 0;
 let lastTab = "albums";
@@ -413,7 +510,6 @@ function showView(name) {
 }
 
 function setTab(tab) {
-  routeTab = tab;
   for (const button of document.querySelectorAll(".tab")) {
     if (button.dataset.tab === tab) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -425,6 +521,14 @@ function showLogin() {
   endSelection();
   closeViewer();
   closeSheet();
+  // The next person to sign in on this device must not see these.
+  library.collection.reset();
+  library.scrollY = 0;
+  collectionView.collection.reset();
+  collectionView.route = null;
+  albumsCache = { albums: [], folders: [] };
+  peopleCache = null;
+  for (const id of ["albums-mine", "albums-memories", "albums-places", "shared-albums", "shared-activity", "server-uploads"]) $(id).replaceChildren();
   $("login-form").hidden = false;
   $("mfa-form").hidden = true;
   showView("login");
@@ -436,6 +540,7 @@ function route() {
     return;
   }
   const next = parseHash();
+  if (!$("view-library").hidden) library.scrollY = window.scrollY;
   if (sensitiveRoute(currentRoute) && (next.name !== currentRoute.name || next.arg !== currentRoute.arg)) relockLibrary();
   closeViewer();
   closeSheet();
@@ -450,6 +555,7 @@ function route() {
       setTab("library");
       showView("library");
       library.open();
+      window.scrollTo(0, library.scrollY);
       break;
     case "albums":
       setTab("albums");
@@ -502,7 +608,8 @@ function refreshActiveTab() {
   else if (name === "settings") loadSettings({ keepOpenWork: true });
   else if (name === "albums") loadAlbumsTab();
   else if (name === "shared") loadSharedTab();
-  else if (window.scrollY < 300) route();
+  else if (name === "library") library.open();
+  else if (window.scrollY < 300) openCollectionRoute(currentRoute);
   checkActivity();
 }
 
@@ -511,6 +618,15 @@ function refreshActiveTab() {
 function baseName(name) {
   const dot = name.lastIndexOf(".");
   return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
+}
+
+function pageKey(page) {
+  return page.assets.map((item) => item.id).join();
+}
+
+// awaitsServerPreview is true for a photo the server may still be rendering.
+function awaitsServerPreview(item) {
+  return !item.thumbnail_url && !isVideo(item) && Date.now() - new Date(item.created_at) < SERVER_PREVIEW_WAIT_MS;
 }
 
 // A Collection is one scrolling grid of items (the library, an album, a smart
@@ -522,6 +638,7 @@ class Collection {
     this.empty = $(prefix + "-empty");
     this.error = $(prefix + "-error");
     this.more = $(prefix + "-more");
+    this.emptyText = this.empty.textContent;
     this.params = {};
     this.options = {};
     this.generation = 0;
@@ -532,18 +649,32 @@ class Collection {
     this.params = params;
     this.options = options;
     this.reset();
+    this.done = false;
+    this.changes = libraryChanges;
     return this.loadMore();
   }
 
+  // resume keeps the grid as it was left and brings it up to date, so coming
+  // back to the library or the app does not start over from an empty page.
+  resume(params, options = {}) {
+    const same = JSON.stringify([params, options.grouping]) === JSON.stringify([this.params, this.options.grouping]);
+    if (!same || !this.loadedAt || Date.now() - this.loadedAt > GRID_MAX_AGE_MS) return this.configure(params, options);
+    this.options = options;
+    return this.revalidate();
+  }
+
+  // reset empties the grid; it loads nothing more until configure() is called.
   reset() {
     this.generation += 1;
     this.items = [];
     this.byID = new Map();
     this.tiles = new Map();
+    this.spareTiles = new Map();
     this.cursor = null;
-    this.done = false;
-    this.loading = false;
+    this.done = true;
+    this.loading = null;
     this.loadedAt = 0;
+    this.firstPage = "";
     this.lastKey = null;
     this.section = null;
     this.grid.replaceChildren();
@@ -558,48 +689,162 @@ class Collection {
     return sort === "" || sort === "taken_desc" || sort === "taken_asc" || sort === "added_desc" ? "day" : "none";
   }
 
-  async loadMore() {
-    if (this.loading || this.done) return;
+  fetchPage(cursor) {
+    const query = new URLSearchParams({ ...this.params, limit: String(PAGE_SIZE), tickets: "1" });
+    for (const [key, value] of [...query]) if (value === "") query.delete(key);
+    if (cursor) query.set("cursor", cursor);
+    return apiJSON("/v1/assets?" + query);
+  }
+
+  loadMore() {
+    if (this.done) return Promise.resolve();
+    if (!this.loading) this.loading = this.loadPage();
+    return this.loading;
+  }
+
+  async loadPage() {
     const generation = this.generation;
-    this.loading = true;
     this.more.hidden = this.items.length === 0;
     try {
-      const query = new URLSearchParams({ ...this.params, limit: String(PAGE_SIZE), tickets: "1" });
-      for (const [key, value] of [...query]) if (value === "") query.delete(key);
-      if (this.cursor) query.set("cursor", this.cursor);
-      const page = await apiJSON("/v1/assets?" + query);
+      const page = await this.fetchPage(this.cursor);
       if (generation !== this.generation) return;
-      if (!this.loadedAt) this.loadedAt = Date.now();
-      this.cursor = page.next_cursor || null;
-      this.done = !this.cursor;
-      this.append(page.assets);
-      this.empty.hidden = this.items.length > 0;
-      if (!this.items.length && this.options.emptyText) this.empty.textContent = this.options.emptyText;
+      this.loading = null;
+      this.accept(page);
     } catch (error) {
       if (generation === this.generation) handleError(error, this.error);
     } finally {
       if (generation === this.generation) {
-        this.loading = false;
+        this.loading = null;
         this.more.hidden = true;
-        // Keep filling until the page can scroll.
-        if (!this.done && document.documentElement.scrollHeight <= window.innerHeight + 400 && this.isVisible()) {
-          setTimeout(() => this.loadMore(), 0);
-        }
       }
     }
+  }
+
+  accept(page) {
+    if (!this.loadedAt) {
+      this.loadedAt = Date.now();
+      this.firstPage = pageKey(page);
+      this.watchPreviews(page.assets);
+    }
+    this.error.textContent = "";
+    this.cursor = page.next_cursor || null;
+    this.done = !this.cursor;
+    this.append(page.assets);
+    this.showEmpty();
+    if (this.nearEnd()) setTimeout(() => this.nearEnd() && this.loadMore(), 0);
+  }
+
+  showEmpty() {
+    this.empty.hidden = this.items.length > 0 || !this.done;
+    this.empty.textContent = this.options.emptyText || this.emptyText;
+  }
+
+  // watchPreviews looks again while the server is still rendering pictures.
+  watchPreviews(assets) {
+    if (!assets.some(awaitsServerPreview)) return;
+    const { generation } = this;
+    clearTimeout(this.previewTimer);
+    this.previewTimer = setTimeout(() => {
+      if (generation !== this.generation || !this.isVisible() || document.hidden) return;
+      // Nobody sees those pictures from further down the grid.
+      const near = assets.some(({ id }) => this.tiles.has(id) && this.tiles.get(id).getBoundingClientRect().bottom > -window.innerHeight);
+      if (near) this.revalidate();
+      else this.watchPreviews(assets);
+    }, 5000);
+  }
+
+  // revalidate compares the first page with the server's. Only when something
+  // changed does it load the grid again, as far down as it was, reusing the
+  // tiles that are already there.
+  async revalidate() {
+    const { generation } = this;
+    const changes = libraryChanges;
+    const pages = [];
+    try {
+      pages.push(await this.fetchPage(null));
+      if (generation !== this.generation) return;
+      this.error.textContent = "";
+      if (this.changes === changes && pageKey(pages[0]) === this.firstPage) {
+        if (changes === libraryChanges) this.merge(pages[0].assets);
+        return;
+      }
+      for (let count = 0, page = pages[0]; page.next_cursor && (count += page.assets.length) < this.items.length;) {
+        page = await this.fetchPage(page.next_cursor);
+        pages.push(page);
+      }
+    } catch (error) {
+      if (generation === this.generation) handleError(error, this.error);
+      return;
+    }
+    if (generation !== this.generation) return;
+    // Someone choosing photos or viewing one keeps what they have.
+    if ((selection.collection === this && selection.ids.size) || viewer.collection === this) {
+      this.changes = -1;
+      return;
+    }
+    const { tiles } = this;
+    const top = window.scrollY;
+    const onScreen = [];
+    if (this.isVisible() && top >= 300) {
+      for (const tile of tiles.values()) {
+        const rect = tile.getBoundingClientRect();
+        if (rect.top >= window.innerHeight) break;
+        if (rect.bottom > 0) onScreen.push([tile, rect.top]);
+      }
+    }
+    this.reset();
+    this.spareTiles = tiles;
+    this.changes = changes;
+    for (const page of pages) this.accept(page);
+    this.spareTiles = new Map();
+    if (!this.isVisible()) return;
+    // The page was empty for a moment, which moves it to the top.
+    window.scrollTo(0, top);
+    // Photos added or removed above must not move the ones on screen.
+    const kept = onScreen.find(([tile]) => tile.isConnected);
+    if (kept) window.scrollBy(0, kept[0].getBoundingClientRect().top - kept[1]);
+  }
+
+  merge(assets) {
+    const now = Date.now();
+    for (const fresh of assets) {
+      const item = this.byID.get(fresh.id);
+      if (!item) continue;
+      // The server leaves out empty fields, so drop those that are gone.
+      for (const key of Object.keys(item)) if (!(key in fresh) && !["live_video", "pairedByName"].includes(key)) delete item[key];
+      Object.assign(item, fresh, { ticketsAt: now });
+      const tile = this.tiles.get(item.id);
+      this.picture(tile, item);
+      this.decorate(tile, item);
+    }
+    // Pictures that did not load get another try.
+    for (const [id, tile] of this.tiles) {
+      const item = this.byID.get(id);
+      if (item.thumbnail_url) this.picture(tile, item);
+    }
+    this.watchPreviews(assets);
+  }
+
+  // nearEnd is true while fewer than three screens of photos are left below.
+  nearEnd() {
+    return !this.done && this.isVisible() &&
+      document.documentElement.scrollHeight - window.innerHeight - window.scrollY < 3 * window.innerHeight;
   }
 
   isVisible() {
     return !this.grid.closest(".view").hidden;
   }
 
+  // loadNext reports whether another page arrived.
+  async loadNext() {
+    const { cursor, generation } = this;
+    await this.loadMore();
+    return generation === this.generation && cursor !== this.cursor;
+  }
+
   // Load every remaining page (for "select all"), up to a sane limit.
   async loadAll(limit = 3000) {
-    while (!this.done && this.items.length < limit) {
-      const before = this.items.length;
-      await this.loadMore();
-      if (this.items.length === before && !this.loading) break;
-    }
+    while (!this.done && this.items.length < limit && (await this.loadNext()));
   }
 
   append(newItems) {
@@ -620,8 +865,7 @@ class Collection {
           Math.abs(new Date(still.created_at) - new Date(item.created_at)) <= LIVE_PAIR_WINDOW_MS) {
           still.live_video = { ...item, ticketsAt: now };
           still.pairedByName = true;
-          const tile = this.tiles.get(still.id);
-          if (tile) tile.replaceWith(this.tileFor(still));
+          this.refresh(still);
           continue;
         }
       }
@@ -629,6 +873,7 @@ class Collection {
       this.byID.set(item.id, item);
       this.place(item);
     }
+    if (selection.collection === this) renderSelectionButtons();
     scheduleThumbnailScan();
   }
 
@@ -645,7 +890,7 @@ class Collection {
         const date = this.params.sort === "added_desc" ? new Date(item.created_at) : takenDate(item);
         const header = el("div", { class: "day-header", dataset: { key } },
           el("span", {}, el("span", { text: dayLabel(date) }), " ", el("span", { class: "muted", text: placeText(item) })),
-          el("button", { class: "select-day", hidden: !selection.active, onclick: () => selectDay(this, key) }, "Chọn"));
+          el("button", { class: "select-day", hidden: selection.collection !== this, onclick: () => selectDay(this, key) }, "Chọn"));
         this.section = el("div", { class: "grid", dataset: { key } });
         this.grid.append(header, this.section);
       } else if (!this.section.previousElementSibling.querySelector(".muted").textContent && placeText(item)) {
@@ -655,48 +900,66 @@ class Collection {
       this.section = el("div", { class: "grid" });
       this.grid.append(this.section);
     }
-    const tile = this.tileFor(item);
-    this.section.append(tile);
+    this.section.append(this.tileFor(item));
+    if (selection.collection === this) selection.touchedDays.add(this.section);
   }
 
   tileFor(item) {
-    const tile = el("button", { class: "tile", type: "button", "aria-label": item.original_filename, dataset: { id: item.id } });
-    const placeholder = el("span", { class: "placeholder", text: isVideo(item) ? "🎬" : "🖼" });
-    const image = el("img", { alt: "", decoding: "async", hidden: true });
-    image.addEventListener("load", () => {
-      image.hidden = false;
-      placeholder.hidden = true;
-    });
-    image.addEventListener("error", () => {
-      image.hidden = true;
-    });
-    tile.append(placeholder, image);
-    if (item.thumbnail_url) image.src = item.thumbnail_url;
-    else if (item.mine && item.view_url) {
-      tile.assetRecord = item;
-      pendingThumbnailTiles.add(tile);
+    let tile = this.spareTiles.get(item.id);
+    if (!tile) {
+      tile = el("button", { class: "tile", type: "button", "aria-label": item.original_filename, dataset: { id: item.id } });
+      const image = el("img", { alt: "", decoding: "async", draggable: "false" });
+      image.addEventListener("load", () => tile.classList.add("loaded"));
+      image.addEventListener("error", () => {
+        tile.classList.remove("loaded");
+        image.removeAttribute("src"); // lets picture() try again
+      });
+      tile.append(image, el("span", { class: "check" }));
+      tile.addEventListener("click", (event) => onTileClick(this, this.byID.get(item.id), event));
     }
-    if (item.live_video) tile.append(el("span", { class: "badge-live", text: "◎" }));
-    if (isVideo(item)) tile.append(el("span", { class: "duration", text: item.duration_ms ? formatDuration(item.duration_ms) : "▶" }));
-    if (item.favorite && item.mine) tile.append(el("span", { class: "heart", text: "♥" }));
-    if (!item.mine) tile.append(el("span", { class: "owner", text: initials(item.owner_name) }));
-    if (item.purge_at) {
-      const days = Math.max(0, Math.ceil((new Date(item.purge_at) - Date.now()) / 86400000));
-      tile.append(el("span", { class: "purge-days", text: days === 0 ? "Hôm nay" : "Còn " + days + " ngày" }));
-    }
-    tile.append(el("span", { class: "check" }));
-    if (selection.active && selection.ids.has(item.id)) tile.classList.add("selected");
-    tile.addEventListener("click", (event) => onTileClick(this, item, tile, event));
+    this.picture(tile, item);
+    this.decorate(tile, item);
+    tile.classList.toggle("selected", selection.collection === this && selection.ids.has(item.id));
     this.tiles.set(item.id, tile);
     return tile;
   }
 
+  // picture shows the thumbnail, or queues making one the server cannot.
+  picture(tile, item) {
+    const image = tile.querySelector("img");
+    if (image.getAttribute("src")) return;
+    if (item.thumbnail_url) {
+      image.src = item.thumbnail_url;
+      return;
+    }
+    if (!tile.querySelector(".placeholder")) tile.prepend(el("span", { class: "placeholder" }, iconNode(isVideo(item) ? "video" : "photo")));
+    if (item.mine && item.view_url && !awaitsServerPreview(item)) {
+      tile.assetRecord = item;
+      pendingThumbnailTiles.add(tile);
+      scheduleThumbnailScan();
+    }
+  }
+
+  // decorate draws the marks on top of a tile's picture.
+  decorate(tile, item) {
+    for (const mark of tile.querySelectorAll(".mark")) mark.remove();
+    if (item.live_video) tile.append(el("span", { class: "mark live" }, iconNode("live")));
+    if (isVideo(item)) tile.append(el("span", { class: "mark duration" }, item.duration_ms ? formatDuration(item.duration_ms) : iconNode("play")));
+    if (item.favorite && item.mine) tile.append(el("span", { class: "mark heart" }, iconNode("heart-fill")));
+    if (!item.mine) tile.append(el("span", { class: "mark owner", text: initials(item.owner_name) }));
+    if (item.purge_at) {
+      const days = Math.max(0, Math.ceil((new Date(item.purge_at) - Date.now()) / 86400000));
+      tile.append(el("span", { class: "mark purge-days", text: days === 0 ? "Hôm nay" : "Còn " + days + " ngày" }));
+    }
+  }
+
   refresh(item) {
     const tile = this.tiles.get(item.id);
-    if (tile) tile.replaceWith(this.tileFor(item));
+    if (tile) this.decorate(tile, item);
   }
 
   remove(ids) {
+    if (!this.loadedAt) return; // the grid is not in use
     const gone = new Set(ids);
     this.items = this.items.filter((item) => {
       if (gone.has(item.id) || (item.live_video && gone.has(item.live_video.id))) {
@@ -720,17 +983,15 @@ class Collection {
         section.remove();
       }
     }
-    this.empty.hidden = this.items.length > 0;
+    this.showEmpty();
+    if (this.nearEnd()) this.loadMore();
   }
 }
 
 window.addEventListener("scroll", () => {
   scheduleThumbnailScan();
   const collection = activeCollection();
-  if (collection && collection.isVisible() && !collection.done &&
-    window.innerHeight + window.scrollY > document.documentElement.scrollHeight - 1500) {
-    collection.loadMore();
-  }
+  if (collection && collection.nearEnd()) collection.loadMore();
 }, { passive: true });
 window.addEventListener("resize", () => {
   applyGridColumns();
@@ -867,8 +1128,13 @@ function canvasBlob(source, maxSide, quality) {
 const selection = {
   active: false,
   collection: null,
-  ids: new Set(),
+  // The chosen items by ID. Each selection has a Map of its own, so an action
+  // can tell whether the selection it started from is still the current one.
+  ids: new Map(),
   anchor: null,
+  touchedDays: new Set(),
+  dragging: false,
+  draggedAt: 0,
 };
 
 function activeCollection() {
@@ -880,9 +1146,10 @@ function activeCollection() {
 function startSelection(collection) {
   selection.active = true;
   selection.collection = collection;
-  selection.ids.clear();
+  selection.ids = new Map();
   selection.anchor = null;
   collection.grid.classList.add("selecting");
+  collection.grid.addEventListener("touchmove", holdScroll, { passive: false });
   for (const button of collection.grid.querySelectorAll(".select-day")) button.hidden = false;
   $("tabs").hidden = true;
   $("selectbar").hidden = false;
@@ -895,11 +1162,15 @@ function endSelection() {
   if (!selection.active) return;
   const collection = selection.collection;
   selection.active = false;
-  selection.ids.clear();
+  selection.ids = new Map();
   if (collection) {
     collection.grid.classList.remove("selecting");
+    collection.grid.removeEventListener("touchmove", holdScroll);
     for (const tile of collection.grid.querySelectorAll(".tile.selected")) tile.classList.remove("selected");
-    for (const button of collection.grid.querySelectorAll(".select-day")) button.hidden = true;
+    for (const button of collection.grid.querySelectorAll(".select-day")) {
+      button.hidden = true;
+      button.textContent = "Chọn";
+    }
   }
   selection.collection = null;
   $("selectbar").hidden = true;
@@ -908,18 +1179,24 @@ function endSelection() {
   $("collection-select").textContent = "Chọn";
 }
 
-function setSelected(id, value) {
-  const tile = selection.collection && selection.collection.tiles.get(id);
-  if (value) selection.ids.add(id);
-  else selection.ids.delete(id);
-  if (tile) tile.classList.toggle("selected", value);
+// While a finger is selecting a run of photos the page must not scroll with it.
+function holdScroll(event) {
+  if (selection.dragging && event.cancelable) event.preventDefault();
 }
 
-function onTileClick(collection, item, tile, event) {
-  if (tile.suppressClick) {
-    tile.suppressClick = false;
-    return;
-  }
+function setSelected(id, value) {
+  const { collection } = selection;
+  if (!collection) return;
+  const tile = collection.tiles.get(id);
+  if (value) selection.ids.set(id, collection.byID.get(id));
+  else selection.ids.delete(id);
+  if (!tile) return;
+  tile.classList.toggle("selected", value);
+  selection.touchedDays.add(tile.parentElement);
+}
+
+function onTileClick(collection, item, event) {
+  if (performance.now() - selection.draggedAt < 80) return;
   if (!selection.active) {
     openViewer(collection, collection.items.indexOf(item));
     return;
@@ -935,95 +1212,131 @@ function onTileClick(collection, item, tile, event) {
   updateSelectionBar();
 }
 
-function selectDay(collection, key) {
-  const ids = collection.items.filter((item) => collection.dayKeyFor(item) === key).map((item) => item.id);
-  const all = ids.every((id) => selection.ids.has(id));
-  for (const id of ids) setSelected(id, !all);
+async function selectDay(collection, key) {
+  const { ids } = selection;
+  const ofDay = () => collection.items.filter((item) => collection.dayKeyFor(item) === key);
+  const value = !ofDay().every((item) => ids.has(item.id));
+  const choose = (from = 0) => {
+    for (const item of collection.items.slice(from)) if (collection.dayKeyFor(item) === key) setSelected(item.id, value);
+    updateSelectionBar();
+  };
+  choose();
+  // The rest of a long day may not be loaded yet. Photos unticked meanwhile
+  // stay so, and unticking the whole day ends it.
+  while (value && !collection.done && collection.dayKeyFor(collection.items[collection.items.length - 1]) === key) {
+    const loaded = collection.items.length;
+    const more = await collection.loadNext();
+    if (!more || selection.ids !== ids || !ofDay().some((item) => ids.has(item.id))) return;
+    choose(loaded);
+  }
+}
+
+function everythingSelected(collection) {
+  return collection.done && collection.items.length > 0 && selection.ids.size >= collection.items.length &&
+    collection.items.every((item) => selection.ids.has(item.id));
+}
+
+async function toggleSelectAll() {
+  const { collection, ids } = selection;
+  if (!collection) return;
+  const value = !everythingSelected(collection);
+  const loaded = collection.items.length;
+  // Chosen before the rest arrives, so that a refresh leaves the grid alone.
+  for (const item of collection.items) setSelected(item.id, value);
+  if (value && !collection.done) {
+    $("select-count").textContent = "Đang chọn…";
+    await collection.loadAll();
+    if (selection.ids !== ids) return;
+    for (const item of collection.items.slice(loaded)) setSelected(item.id, true);
+  }
   updateSelectionBar();
 }
 
-// Dragging a finger sideways across tiles selects a run of them, like Photos.
+// Dragging a finger sideways selects a run of photos, or clears it when the
+// first one was selected already, like Photos. Near the top or the bottom of
+// the screen the grid scrolls along.
 function enableDragSelect(collection) {
+  const grid = collection.grid;
+  const edge = 90;
   let drag = null;
-  let scrollTimer = null;
-  const tileIndexAt = (x, y) => {
+
+  const indexAt = (x, y) => {
     const target = document.elementFromPoint(x, y);
     const tile = target && target.closest(".tile");
-    if (!tile || !collection.grid.contains(tile)) return -1;
-    const item = collection.byID.get(tile.dataset.id);
-    return item ? collection.items.indexOf(item) : -1;
+    if (!tile || !grid.contains(tile)) return -1;
+    return collection.items.indexOf(collection.byID.get(tile.dataset.id));
   };
-  const apply = (index) => {
-    if (index < 0 || !drag) return;
-    const [from, to] = [Math.min(drag.start, index), Math.max(drag.start, index)];
-    collection.items.forEach((item, i) => {
-      const inRange = i >= from && i <= to;
-      setSelected(item.id, inRange ? drag.value : drag.base.has(item.id));
-    });
+
+  const extend = (index) => {
+    if (index < 0 || index === drag.index) return;
+    const from = Math.min(drag.start, index);
+    const to = Math.max(drag.start, index);
+    // Only photos between the previous end of the run and the new one change.
+    for (let i = Math.min(from, drag.index); i <= Math.max(to, drag.index); i++) {
+      const id = collection.items[i].id;
+      setSelected(id, i >= from && i <= to ? drag.value : drag.before.has(id));
+    }
+    drag.index = index;
     updateSelectionBar();
   };
-  collection.grid.addEventListener("pointerdown", (event) => {
-    if (!selection.active || selection.collection !== collection || event.button > 0) return;
-    const index = tileIndexAt(event.clientX, event.clientY);
-    if (index < 0) return;
-    const id = collection.items[index].id;
-    drag = { start: index, x: event.clientX, y: event.clientY, moved: false, value: !selection.ids.has(id), base: new Set(selection.ids), pointer: event.pointerId, lastY: event.clientY };
-  });
-  collection.grid.addEventListener("pointermove", (event) => {
-    if (!drag || event.pointerId !== drag.pointer) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (!drag.moved) {
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
-        drag.moved = true;
-        try {
-          collection.grid.setPointerCapture(event.pointerId);
-        } catch {
-          // ignore
-        }
-      } else if (Math.abs(dy) > 12) {
-        drag = null;
-        return;
-      } else return;
-    }
-    event.preventDefault();
-    drag.lastY = event.clientY;
-    drag.lastX = event.clientX;
-    apply(tileIndexAt(event.clientX, event.clientY));
-    clearInterval(scrollTimer);
-    const edge = 70;
-    if (event.clientY < edge || event.clientY > window.innerHeight - edge - 90) {
-      const step = event.clientY < edge ? -14 : 14;
-      scrollTimer = setInterval(() => {
-        if (!drag) return clearInterval(scrollTimer);
-        window.scrollBy(0, step);
-        apply(tileIndexAt(drag.lastX, drag.lastY));
-      }, 30);
-    }
-  });
-  const finish = (event) => {
-    clearInterval(scrollTimer);
-    if (drag && drag.moved && event) {
-      const tile = event.target && event.target.closest && event.target.closest(".tile");
-      if (tile) tile.suppressClick = true;
-      for (const t of collection.grid.querySelectorAll(".tile")) t.suppressClick = true;
-      setTimeout(() => {
-        for (const t of collection.grid.querySelectorAll(".tile")) t.suppressClick = false;
-      }, 50);
-    }
+
+  const follow = () => {
+    if (selection.collection !== collection) stop();
+    if (!drag) return;
+    const above = grid.closest(".view").querySelector(".view-head").offsetHeight + edge - drag.y;
+    const below = drag.y - ($("selectbar").offsetTop - edge);
+    if (above > 0) window.scrollBy(0, -Math.min(16, 2 + above / 6));
+    else if (below > 0) window.scrollBy(0, Math.min(16, 2 + below / 6));
+    extend(indexAt(drag.x, drag.y));
+    requestAnimationFrame(follow);
+  };
+
+  const stop = () => {
+    if (selection.dragging) selection.draggedAt = performance.now();
+    selection.dragging = false;
     drag = null;
   };
-  collection.grid.addEventListener("pointerup", finish);
-  collection.grid.addEventListener("pointercancel", () => {
-    clearInterval(scrollTimer);
-    drag = null;
+
+  grid.addEventListener("pointerdown", (event) => {
+    if (!selection.active || selection.collection !== collection || !event.isPrimary || event.button > 0) return;
+    const start = indexAt(event.clientX, event.clientY);
+    if (start < 0) return;
+    drag = {
+      start, index: start, pointer: event.pointerId,
+      x: event.clientX, y: event.clientY, fromX: event.clientX, fromY: event.clientY,
+      value: !selection.ids.has(collection.items[start].id), before: new Set(selection.ids.keys()),
+    };
   });
+  grid.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (selection.dragging) return;
+    const dx = Math.abs(drag.x - drag.fromX);
+    const dy = Math.abs(drag.y - drag.fromY);
+    if (dy > 8 && dy >= dx) {
+      drag = null;
+    } else if (dx > 8) {
+      selection.dragging = true;
+      try {
+        grid.setPointerCapture(event.pointerId);
+      } catch {
+        // The finger is already up; pointerup follows.
+      }
+      setSelected(collection.items[drag.start].id, drag.value);
+      updateSelectionBar();
+      requestAnimationFrame(follow);
+    }
+  });
+  grid.addEventListener("pointerup", stop);
+  grid.addEventListener("pointercancel", stop);
 }
 
 function selectedItems() {
   const collection = selection.collection;
   if (!collection) return [];
-  return [...selection.ids].map((id) => collection.byID.get(id)).filter(Boolean);
+  // Photos being picked for an album stay chosen while a filter hides them.
+  return [...selection.ids].map(([id, item]) => collection.byID.get(id) || item);
 }
 
 // The other half of each selected Live Photo travels with it.
@@ -1041,106 +1354,125 @@ function updateSelectionBar() {
   $("select-count").textContent = picking
     ? count ? "Thêm " + count + " mục" : "Chọn ảnh để thêm"
     : count ? "Đã chọn " + count + " mục" : "Chọn mục";
-  const collection = selection.collection;
-  const all = collection && collection.items.length > 0 && collection.done && count >= collection.items.length;
-  $("select-all").textContent = all ? "Bỏ chọn" : "Chọn tất cả";
+  renderSelectionButtons();
   $("select-actions").replaceChildren(...selectionActions(count));
+}
+
+// renderSelectionButtons says what "select all" and the changed days would do.
+function renderSelectionButtons() {
+  $("select-all").textContent = everythingSelected(selection.collection) ? "Bỏ chọn" : "Chọn tất cả";
+  for (const day of selection.touchedDays) {
+    const button = day && day.previousElementSibling && day.previousElementSibling.querySelector(".select-day");
+    if (button) button.textContent = day.querySelector(".tile:not(.selected)") ? "Chọn" : "Bỏ chọn";
+  }
+  selection.touchedDays.clear();
 }
 
 function actionButton(icon, label, handler, options = {}) {
   return el("button", { class: "action" + (options.danger ? " danger-action" : "") + (options.on ? " on" : ""), disabled: options.disabled, onclick: handler, "aria-label": label },
-    el("span", { class: "action-icon", text: icon }), el("span", { text: label }));
+    iconNode(icon), el("span", { text: label }));
 }
 
 function selectionActions(count) {
   const none = count === 0;
   if (picking) {
-    return [actionButton("＋", "Thêm vào album", () => finishPicking(), { disabled: none })];
+    return [actionButton("plus", "Thêm vào album", () => finishPicking(), { disabled: none })];
   }
   const context = selection.collection ? selection.collection.options.context || {} : {};
   const items = selectedItems();
   const mine = items.filter((item) => item.mine);
   if (context.view === "trash") {
     return [
-      actionButton("↺", "Khôi phục", () => batchAction("restore", items), { disabled: none }),
-      actionButton("🗑", "Xoá vĩnh viễn", () => purgeItems(items), { disabled: none, danger: true }),
+      actionButton("restore", "Khôi phục", () => batchAction("restore", items), { disabled: none }),
+      actionButton("trash", "Xoá vĩnh viễn", () => purgeItems(items), { disabled: none, danger: true }),
     ];
   }
   const allFavorite = mine.length > 0 && mine.every((item) => item.favorite);
   const actions = [
-    actionButton("⤴︎", "Chia sẻ", () => shareItems(items), { disabled: none }),
-    actionButton(allFavorite ? "♡" : "♥", allFavorite ? "Bỏ thích" : "Yêu thích", () => batchAction(allFavorite ? "unfavorite" : "favorite", mine), { disabled: !mine.length }),
-    actionButton("＋", "Album", () => openAlbumPicker(mine), { disabled: !mine.length }),
+    actionButton("share", "Chia sẻ", () => shareItems(items), { disabled: none }),
+    actionButton(allFavorite ? "heart-fill" : "heart", allFavorite ? "Bỏ thích" : "Yêu thích", () => batchAction(allFavorite ? "unfavorite" : "favorite", mine), { disabled: !mine.length }),
+    actionButton("album", "Album", () => openAlbumPicker(mine), { disabled: !mine.length }),
   ];
   if (context.view === "hidden") {
-    actions.push(actionButton("👁", "Bỏ ẩn", () => batchAction("unhide", mine), { disabled: !mine.length }));
+    actions.push(actionButton("eye", "Bỏ ẩn", () => batchAction("unhide", mine), { disabled: !mine.length }));
   } else if (!context.album) {
-    actions.push(actionButton("⊘", "Ẩn", () => batchAction("hide", mine), { disabled: !mine.length }));
+    actions.push(actionButton("eye-off", "Ẩn", () => batchAction("hide", mine), { disabled: !mine.length }));
   }
   if (context.album) {
     const removable = context.album.is_owner ? items : mine;
-    actions.push(actionButton("⊖", "Bỏ khỏi album", () => removeFromAlbum(context.album, removable), { disabled: !removable.length }));
+    actions.push(actionButton("minus", "Bỏ khỏi album", () => removeFromAlbum(context.album, removable), { disabled: !removable.length }));
   }
-  actions.push(actionButton("🗑", "Xoá", () => trashItems(mine), { disabled: !mine.length, danger: true }));
+  actions.push(actionButton("trash", "Xoá", () => trashItems(mine), { disabled: !mine.length, danger: true }));
   return actions;
+}
+
+// applyToSelection changes the chosen items on the server, then in the grid
+// they were chosen in. Either may have moved on before the server answers.
+async function applyToSelection({ collection, params, ids }, items, send, { leaves = false, message }) {
+  const inGrid = () => collection.params === params;
+  try {
+    await inBatches(withLiveVideos(items), async (batch) => {
+      await send(batch);
+      if (!leaves) return;
+      if (inGrid()) collection.remove(batch);
+      for (const id of batch) ids.delete(id);
+    });
+  } catch (error) {
+    if (selection.ids === ids) updateSelectionBar();
+    handleError(error);
+    return false;
+  }
+  toast(message);
+  if (selection.ids === ids) endSelection();
+  return true;
+}
+
+// chosen remembers the selection an action starts from.
+function chosen() {
+  const { collection, ids } = selection;
+  return { collection, params: collection.params, ids };
+}
+
+function changeAssets(action) {
+  return (ids) => apiJSON("/v1/assets/batch", "POST", { ids, action });
 }
 
 async function batchAction(action, items) {
   if (!items.length) return;
-  try {
-    await apiJSON("/v1/assets/batch", "POST", { ids: withLiveVideos(items), action });
-    const collection = selection.collection;
-    const view = collection.options.context && collection.options.context.view;
-    const leaves = { favorite: false, unfavorite: view === "favorites", hide: true, unhide: true, restore: true }[action];
-    for (const item of items) {
-      if (action === "favorite") item.favorite = true;
-      if (action === "unfavorite") item.favorite = false;
-      if (!leaves) collection.refresh(item);
-    }
-    if (leaves) collection.remove(items.map((item) => item.id));
-    toast({ favorite: "Đã thêm vào Yêu thích", unfavorite: "Đã bỏ khỏi Yêu thích", hide: "Đã ẩn " + items.length + " mục", unhide: "Đã bỏ ẩn", restore: "Đã khôi phục " + items.length + " mục" }[action]);
-    endSelection();
-  } catch (error) {
-    handleError(error);
+  const from = chosen();
+  const { view } = from.collection.options.context || {};
+  const done = await applyToSelection(from, items, changeAssets(action), {
+    leaves: action !== "favorite" && (action !== "unfavorite" || view === "favorites"),
+    message: { favorite: "Đã thêm vào Yêu thích", unfavorite: "Đã bỏ khỏi Yêu thích", hide: "Đã ẩn " + items.length + " mục", unhide: "Đã bỏ ẩn", restore: "Đã khôi phục " + items.length + " mục" }[action],
+  });
+  if (!done || !["favorite", "unfavorite"].includes(action)) return;
+  for (const item of items) {
+    item.favorite = action === "favorite";
+    from.collection.refresh(item);
   }
 }
 
 async function trashItems(items) {
   if (!items.length) return;
-  if (!confirm("Xoá " + plural(items.length, "mục") + "? Các mục sẽ nằm trong \"Đã xoá gần đây\" 30 ngày rồi mới bị xoá vĩnh viễn.")) return;
-  try {
-    await apiJSON("/v1/assets/batch", "POST", { ids: withLiveVideos(items), action: "trash" });
-    selection.collection.remove(items.map((item) => item.id));
-    toast("Đã chuyển " + plural(items.length, "mục") + " vào Đã xoá gần đây");
-    endSelection();
-  } catch (error) {
-    handleError(error);
-  }
+  const from = chosen();
+  if (!(await askConfirm("Xoá " + plural(items.length, "mục") + "?", "Các mục sẽ nằm trong \"Đã xoá gần đây\" 30 ngày rồi mới bị xoá vĩnh viễn.", "Xoá"))) return;
+  await applyToSelection(from, items, changeAssets("trash"), {
+    leaves: true, message: "Đã chuyển " + plural(items.length, "mục") + " vào Đã xoá gần đây",
+  });
 }
 
 async function purgeItems(items) {
   if (!items.length) return;
-  if (!confirm("Xoá vĩnh viễn " + plural(items.length, "mục") + "? Không thể hoàn tác.")) return;
-  try {
-    await apiJSON("/v1/assets/batch", "POST", { ids: withLiveVideos(items), action: "purge" });
-    selection.collection.remove(items.map((item) => item.id));
-    toast("Đã xoá vĩnh viễn");
-    endSelection();
-  } catch (error) {
-    handleError(error);
-  }
+  const from = chosen();
+  if (!(await askConfirm("Xoá vĩnh viễn " + plural(items.length, "mục") + "?", "Không thể hoàn tác.", "Xoá vĩnh viễn"))) return;
+  await applyToSelection(from, items, changeAssets("purge"), { leaves: true, message: "Đã xoá vĩnh viễn" });
 }
 
 async function removeFromAlbum(album, items) {
   if (!items.length) return;
-  try {
-    await apiJSON("/v1/albums/" + album.id + "/assets/remove", "POST", { ids: withLiveVideos(items) });
-    selection.collection.remove(items.map((item) => item.id));
-    toast("Đã bỏ " + plural(items.length, "mục") + " khỏi album (ảnh vẫn còn trong Thư viện)");
-    endSelection();
-  } catch (error) {
-    handleError(error);
-  }
+  await applyToSelection(chosen(), items, (ids) => apiJSON("/v1/albums/" + album.id + "/assets/remove", "POST", { ids }), {
+    leaves: true, message: "Đã bỏ " + plural(items.length, "mục") + " khỏi album (ảnh vẫn còn trong Thư viện)",
+  });
 }
 
 // ---------------------------------------------------------------- library
@@ -1157,14 +1489,20 @@ const sortLabels = {
 const library = {
   collection: new Collection("library"),
   search: "",
+  scrollY: 0,
+  total: null,
 
   open() {
+    if (!picking) endSelection();
     applyGridColumns();
     const params = { sort: prefs.sort, media: prefs.media, q: this.search };
-    this.collection.configure(params, { context: { view: "library" }, emptyText: this.search ? "Không tìm thấy ảnh nào." : $("library-empty").textContent });
+    const { generation } = this.collection;
+    const shown = this.collection.resume(params, { context: { view: "library" }, emptyText: this.search ? "Không tìm thấy ảnh nào." : "" });
     this.updateNote();
-    this.updateCount();
-    if (picking) startPickingSelection();
+    this.updateCount(generation === this.collection.generation ? shown : null);
+    if (!picking) return;
+    if (selection.collection !== this.collection) startPickingSelection();
+    selection.anchor = null;
   },
 
   updateNote() {
@@ -1185,14 +1523,23 @@ const library = {
     } }, "Bỏ lọc"));
   },
 
-  async updateCount() {
+  // kept is a grid from an earlier visit that is being brought up to date.
+  async updateCount(kept = null) {
     try {
       const summary = await apiJSON("/v1/library/summary");
-      const counts = summary.counts;
-      $("library-count").textContent = plural(counts.photos, "ảnh") + ", " + plural(counts.videos, "video");
+      const { photos, videos } = summary.counts;
       librarySummary = summary;
+      const changed = this.total !== null && this.total !== photos + videos;
+      this.total = photos + videos;
+      if (!picking) $("library-count").textContent = plural(photos, "ảnh") + ", " + plural(videos, "video");
+      if (!changed) return;
+      // Something changed elsewhere, maybe further down than the first page.
+      this.collection.changes = -1;
+      if (!kept) return;
+      await kept;
+      if (this.collection.changes === -1 && this.collection.isVisible()) this.collection.revalidate();
     } catch {
-      $("library-count").textContent = "";
+      if (!picking) $("library-count").textContent = "";
     }
   },
 
@@ -1257,8 +1604,8 @@ async function finishPicking() {
   const album = picking.album;
   const items = selectedItems();
   try {
-    const result = await apiJSON("/v1/albums/" + album.id + "/assets", "POST", { ids: withLiveVideos(items) });
-    toast("Đã thêm " + plural(items.length, "mục") + " vào \"" + album.name + "\"" + (result.changed === 0 ? " (đã có sẵn)" : ""));
+    const added = await addToAlbum(album, withLiveVideos(items));
+    toast("Đã thêm " + plural(items.length, "mục") + " vào \"" + album.name + "\"" + (added ? "" : " (đã có sẵn)"));
   } catch (error) {
     handleError(error);
     return;
@@ -1271,16 +1618,16 @@ async function finishPicking() {
 // ---------------------------------------------------------------- albums tab
 
 const smartAlbums = {
-  videos: { title: "Video", icon: "▶︎", group: "media" },
-  live: { title: "Live Photo", icon: "◎", group: "media" },
-  selfies: { title: "Ảnh selfie", icon: "☺︎", group: "media" },
-  screenshots: { title: "Ảnh màn hình", icon: "▣", group: "media" },
-  panoramas: { title: "Ảnh toàn cảnh", icon: "▭", group: "media" },
-  favorites: { title: "Yêu thích", icon: "♥", group: "utility" },
-  recent: { title: "Mới thêm gần đây", icon: "⇪", group: "utility" },
-  places: { title: "Địa điểm", icon: "⌖", group: "utility" },
-  hidden: { title: "Đã ẩn", icon: "⊘", group: "utility" },
-  trash: { title: "Đã xoá gần đây", icon: "🗑", group: "utility" },
+  videos: { title: "Video", icon: "video", group: "media" },
+  live: { title: "Live Photo", icon: "live", group: "media" },
+  selfies: { title: "Ảnh selfie", icon: "person", group: "media" },
+  screenshots: { title: "Ảnh màn hình", icon: "phone", group: "media" },
+  panoramas: { title: "Ảnh toàn cảnh", icon: "panorama", group: "media" },
+  favorites: { title: "Yêu thích", icon: "heart", group: "utility" },
+  recent: { title: "Mới thêm gần đây", icon: "clock", group: "utility" },
+  places: { title: "Địa điểm", icon: "pin", group: "utility" },
+  hidden: { title: "Đã ẩn", icon: "eye-off", group: "utility" },
+  trash: { title: "Đã xoá gần đây", icon: "trash", group: "utility" },
 };
 
 let albumsCache = { albums: [], folders: [] };
@@ -1290,8 +1637,8 @@ async function fetchAlbums() {
   return albumsCache;
 }
 
-function coverNode(url, fallback) {
-  const cover = el("span", { class: "album-cover", text: fallback });
+function coverNode(url, icon) {
+  const cover = el("span", { class: "album-cover" }, iconNode(icon));
   if (url) {
     const image = el("img", { alt: "", src: url });
     image.addEventListener("error", () => image.remove());
@@ -1301,7 +1648,7 @@ function coverNode(url, fallback) {
 }
 
 function albumCard(album) {
-  const cover = coverNode(album.cover_url, "❏");
+  const cover = coverNode(album.cover_url, "album");
   if (album.shared) cover.append(el("span", { class: "shared-mark", text: album.is_owner ? "Đã chia sẻ" : album.owner_name }));
   return el("button", { class: "album-card", onclick: () => go("album/" + album.id) },
     cover,
@@ -1313,26 +1660,27 @@ function folderCard(folder) {
   const albums = albumsCache.albums.filter((album) => album.folder_id === folder.id).length;
   const folders = albumsCache.folders.filter((child) => child.parent_id === folder.id).length;
   return el("button", { class: "album-card", onclick: () => go("folder/" + folder.id) },
-    el("span", { class: "album-cover", text: "📁" }),
+    coverNode("", "folder"),
     el("span", { class: "album-name", text: folder.name }),
     el("span", { class: "album-count", text: [albums ? albums + " album" : "", folders ? folders + " thư mục" : ""].filter(Boolean).join(", ") || "Trống" }));
 }
 
 function placeCard(place) {
   return el("button", { class: "album-card", onclick: () => go("place/" + place.cell) },
-    coverNode(place.cover_url, "⌖"),
+    coverNode(place.cover_url, "pin"),
     el("span", { class: "album-name", text: place.name || coordinateText(place.latitude, place.longitude) }),
     el("span", { class: "album-count", text: place.count.toLocaleString("vi-VN") }));
 }
 
 function smartRow(key, counts) {
   const smart = smartAlbums[key];
-  const count = counts && counts[key] !== undefined ? counts[key] : "";
+  const count = counts && counts[key];
+  const locked = count === undefined && ["hidden", "trash"].includes(key);
   return el("li", {}, el("button", { class: "row-button", onclick: () => go(key === "places" ? "places" : "smart/" + key) },
-    el("span", { class: "row-icon", text: smart.icon }),
+    iconNode(smart.icon),
     el("span", { class: "row-label", text: smart.title }),
-    el("span", { class: "row-count", text: count === "" ? (["hidden", "trash"].includes(key) ? "🔒" : "") : Number(count).toLocaleString("vi-VN") }),
-    el("span", { class: "row-chevron", text: "›" })));
+    el("span", { class: "row-count" }, locked ? iconNode("lock") : count === undefined ? "" : count.toLocaleString("vi-VN")),
+    iconNode("forward")));
 }
 
 async function loadAlbumsTab() {
@@ -1343,7 +1691,7 @@ async function loadAlbumsTab() {
     const mine = albums.albums.filter((album) => album.is_owner && !album.folder_id);
     const folders = albums.folders.filter((folder) => !folder.parent_id);
     const cards = [...folders.map(folderCard), ...mine.map(albumCard)];
-    $("albums-mine").replaceChildren(...(cards.length ? cards : [el("p", { class: "muted small", text: "Chưa có album. Bấm ＋ để tạo." })]));
+    $("albums-mine").replaceChildren(...(cards.length ? cards : [el("p", { class: "muted small", text: "Chưa có album. Bấm + để tạo." })]));
     $("albums-media").replaceChildren(...["videos", "live", "selfies", "screenshots", "panoramas"].map((key) => smartRow(key, summary.counts)));
     $("albums-utilities").replaceChildren(...["favorites", "recent", "places", "hidden", "trash"].map((key) => smartRow(key, summary.counts)));
     loadMemories();
@@ -1363,7 +1711,7 @@ async function loadMemories() {
     if (!page.assets.length) return;
     const years = [...new Set(page.assets.map((item) => takenDate(item).getFullYear()))];
     const card = el("button", { class: "memory-card", onclick: () => go("smart/on_this_day") },
-      withCover && withCover.thumbnail_url ? el("img", { alt: "", src: withCover.thumbnail_url }) : null,
+      withCover.thumbnail_url ? el("img", { alt: "", src: withCover.display_url || withCover.thumbnail_url }) : null,
       el("span", { text: "Ngày này năm xưa · " + years.join(", ") }));
     $("albums-memories").replaceChildren(card);
   } catch {
@@ -1383,9 +1731,9 @@ async function loadPlacesPreview() {
 
 function openNewMenu(folderID = "") {
   openSheet("Tạo mới", menu([
-    { label: "Album mới", icon: "❏", action: () => createAlbum({ folderID }) },
-    { label: "Thư mục mới", icon: "📁", action: () => createFolder(folderID) },
-    { label: "Album chia sẻ mới", icon: "♡", action: () => createSharedAlbum() },
+    { label: "Album mới", icon: "album", action: () => createAlbum({ folderID }) },
+    { label: "Thư mục mới", icon: "folder", action: () => createFolder(folderID) },
+    { label: "Album chia sẻ mới", icon: "people", action: () => createSharedAlbum() },
   ]));
 }
 
@@ -1393,7 +1741,8 @@ async function createAlbum({ folderID = "", assetIDs = [], open = true } = {}) {
   const name = await askText("Album mới", "Tên album", "", "Ví dụ: Tết 2026");
   if (!name) return null;
   try {
-    const album = await apiJSON("/v1/albums", "POST", { name, folder_id: folderID, asset_ids: assetIDs });
+    const album = await apiJSON("/v1/albums", "POST", { name, folder_id: folderID, asset_ids: assetIDs.slice(0, MAX_BATCH) });
+    await addToAlbum(album, assetIDs.slice(MAX_BATCH));
     if (open) go("album/" + album.id);
     return album;
   } catch (error) {
@@ -1407,7 +1756,7 @@ async function createFolder(parentID = "") {
   if (!name) return;
   try {
     await apiJSON("/v1/album-folders", "POST", { name, parent_id: parentID });
-    if (parentID) openCollectionRoute({ name: "folder", arg: parentID });
+    if (parentID) reopen("folder", parentID);
     else loadAlbumsTab();
   } catch (error) {
     handleError(error);
@@ -1521,10 +1870,10 @@ const collectionView = {
   place: null,
 };
 
-function collectionHeader({ title, subtitle = "", back = "‹ Album", add = false, select = true, more = null, banner = null }) {
+function collectionHeader({ title, subtitle = "", back = "Album", add = false, select = true, more = null, banner = null }) {
   $("collection-title").textContent = title;
   $("collection-subtitle").textContent = subtitle;
-  $("collection-back").textContent = back;
+  $("collection-back-label").textContent = back;
   $("collection-add").hidden = !add;
   $("collection-select").hidden = !select;
   $("collection-menu").hidden = !more;
@@ -1536,13 +1885,23 @@ function collectionHeader({ title, subtitle = "", back = "‹ Album", add = fals
 
 async function openCollectionRoute({ name, arg }) {
   const view = collectionView;
-  view.route = { name, arg };
+  const again = view.route && view.route.name === name && view.route.arg === arg;
+  const mine = { name, arg };
+  view.route = mine;
   view.album = null;
   view.folder = null;
   view.place = null;
-  $("collection-folders").replaceChildren();
-  $("collection-error").textContent = "";
   const collection = view.collection;
+  $("collection-error").textContent = "";
+  if (!again) {
+    // Never show the last album's photos under the next one's name.
+    const known = name === "album" ? albumsCache.albums.find((album) => album.id === arg) : null;
+    $("collection-folders").replaceChildren();
+    collection.reset();
+    collectionHeader({ title: known ? known.name : "", back: lastTab === "shared" ? "Chia sẻ" : "Album", select: false });
+  } else {
+    collection.changes = -1; // others may have changed it below the first page
+  }
   applyGridColumns();
   $("collection-back").onclick = () => {
     if (name === "place") go("places");
@@ -1554,45 +1913,57 @@ async function openCollectionRoute({ name, arg }) {
   try {
     if (name === "album") {
       const album = await apiJSON("/v1/albums/" + encodeURIComponent(arg));
+      if (view.route !== mine) return;
       view.album = album;
       renderAlbumHeader(album);
-      collection.configure({ album: album.id }, { context: { album }, grouping: album.sort_order === "added" ? "none" : "day", emptyText: album.can_add ? "Album trống. Bấm ＋ để thêm ảnh." : "Album trống." });
+      $("collection-folders").replaceChildren();
+      collection.resume({ album: album.id }, { context: { album }, grouping: album.sort_order === "added" ? "none" : "day", emptyText: album.can_add ? "Album trống. Bấm + để thêm ảnh." : "Album trống." });
     } else if (name === "folder") {
-      if (!albumsCache.folders.length) await fetchAlbums();
-      const folder = albumsCache.folders.find((candidate) => candidate.id === arg);
-      if (!folder) throw new Error("Không tìm thấy thư mục.");
-      view.folder = folder;
-      renderFolder(folder);
       collection.reset();
+      const draw = () => {
+        view.folder = albumsCache.folders.find((candidate) => candidate.id === arg) || null;
+        if (view.folder) renderFolder(view.folder);
+      };
+      draw(); // what is known, until the server answers
+      await fetchAlbums();
+      if (view.route !== mine) return;
+      draw();
+      if (!view.folder) {
+        $("collection-folders").replaceChildren();
+        throw new Error("Không tìm thấy thư mục.");
+      }
     } else if (name === "places") {
       collectionHeader({ title: "Địa điểm", subtitle: "Ảnh có vị trí GPS, gom theo khu vực khoảng 5 km.", select: false });
       collection.reset();
       const { places } = await apiJSON("/v1/places");
+      if (view.route !== mine) return;
       $("collection-folders").replaceChildren(...places.map(placeCard));
       collection.empty.hidden = places.length > 0;
       collection.empty.textContent = "Chưa có ảnh nào có vị trí. Ảnh gửi qua nút Chia sẻ thường bị iPhone bỏ vị trí; ảnh gốc từ máy tính hoặc app vẫn giữ.";
     } else if (name === "place") {
       const { places } = await apiJSON("/v1/places");
+      if (view.route !== mine) return;
       const place = places.find((candidate) => candidate.cell === arg) || { cell: arg, name: "", latitude: Number(arg.split(",")[0]), longitude: Number(arg.split(",")[1]), count: 0 };
       view.place = place;
       collectionHeader({
         title: place.name || coordinateText(place.latitude, place.longitude),
         subtitle: plural(place.count, "mục"),
-        back: "‹ Địa điểm",
+        back: "Địa điểm",
         more: () => openSheet("Địa điểm", menu([
-          { label: place.name ? "Đổi tên địa điểm" : "Đặt tên địa điểm", icon: "✎", action: () => renamePlace(place) },
-          place.name ? { label: "Xoá tên", icon: "⌫", action: () => labelPlace(place, "") } : null,
-          { label: "Mở trong Bản đồ", icon: "⌖", action: () => window.open(mapsLink(place.latitude, place.longitude, place.name), "_blank", "noopener") },
+          { label: place.name ? "Đổi tên địa điểm" : "Đặt tên địa điểm", icon: "edit", action: () => renamePlace(place) },
+          place.name ? { label: "Xoá tên", icon: "close", action: () => labelPlace(place, "") } : null,
+          { label: "Mở trong Bản đồ", icon: "pin", action: () => window.open(mapsLink(place.latitude, place.longitude, place.name), "_blank", "noopener") },
         ])),
       });
-      collection.configure({ place: place.cell }, { context: { view: "place" } });
+      $("collection-folders").replaceChildren();
+      collection.resume({ place: place.cell }, { context: { view: "place" } });
     } else if (name === "smart") {
+      $("collection-folders").replaceChildren();
       const smart = smartAlbums[arg] || (arg === "on_this_day" ? { title: "Ngày này năm xưa" } : null);
       if (!smart) throw new Error("Không có album này.");
       if (["hidden", "trash"].includes(arg)) {
         const epoch = libraryLockEpoch;
         collection.reset();
-        collection.done = true;
         await awaitLibraryRelock();
         const state = await apiJSON("/v1/auth/library-lock");
         if (epoch !== libraryLockEpoch || !sensitiveRoute(currentRoute) || currentRoute.arg !== arg) return;
@@ -1619,17 +1990,23 @@ async function openCollectionRoute({ name, arg }) {
         title: smart.title,
         banner,
         more: arg === "trash" ? () => openSheet("Đã xoá gần đây", menu([
-          { label: "Khôi phục tất cả", icon: "↺", action: () => trashAll("restore") },
-          { label: "Xoá tất cả vĩnh viễn", icon: "🗑", destructive: true, action: () => trashAll("empty") },
+          { label: "Khôi phục tất cả", icon: "restore", action: () => trashAll("restore") },
+          { label: "Xoá tất cả vĩnh viễn", icon: "trash", destructive: true, action: () => trashAll("empty") },
         ])) : null,
       });
-      const empty = { trash: "Không có mục nào bị xoá gần đây.", hidden: "Không có ảnh nào bị ẩn.", favorites: "Bấm ♥ khi xem ảnh để thêm vào Yêu thích." }[arg] || "Chưa có mục nào.";
-      collection.configure(params, { context: { view: arg }, grouping: arg === "trash" ? "none" : undefined, emptyText: empty });
+      const empty = { trash: "Không có mục nào bị xoá gần đây.", hidden: "Không có ảnh nào bị ẩn.", favorites: "Bấm nút trái tim khi xem ảnh để thêm vào Yêu thích." }[arg] || "Chưa có mục nào.";
+      collection.resume(params, { context: { view: arg }, grouping: arg === "trash" ? "none" : undefined, emptyText: empty });
     }
   } catch (error) {
-    collectionHeader({ title: "", select: false });
+    if (view.route !== mine) return;
+    if (!again) collectionHeader({ title: "", select: false });
     handleError(error, $("collection-error"));
   }
+}
+
+// reopen shows a page again after a change, if it is still the open one.
+function reopen(name, arg) {
+  if (currentRoute.name === name && currentRoute.arg === arg) openCollectionRoute(currentRoute);
 }
 
 function renderAlbumHeader(album) {
@@ -1646,7 +2023,7 @@ function renderAlbumHeader(album) {
   collectionHeader({
     title: album.name,
     subtitle,
-    back: album.folder_id ? "‹ Thư mục" : lastTab === "shared" ? "‹ Chia sẻ" : "‹ Album",
+    back: album.folder_id ? "Thư mục" : lastTab === "shared" ? "Chia sẻ" : "Album",
     add: album.can_add,
     banner,
     more: () => openAlbumMenu(album),
@@ -1657,26 +2034,26 @@ function renderAlbumHeader(album) {
 function openAlbumMenu(album) {
   if (!album.is_owner) {
     openSheet(album.name, menu([
-      { label: "Tải cả album (ZIP)", icon: "⤓", action: () => downloadAlbum(album) },
-      { label: "Rời album", icon: "⎋", destructive: true, action: () => leaveAlbum(album) },
+      { label: "Tải cả album (ZIP)", icon: "download", action: () => downloadAlbum(album) },
+      { label: "Rời album", icon: "leave", destructive: true, action: () => leaveAlbum(album) },
     ]));
     return;
   }
   const sorts = [["newest_first", "Mới nhất trước"], ["oldest_first", "Cũ nhất trước"], ["added", "Theo thứ tự thêm"]];
   openSheet(album.name, menu([
-    { label: "Đổi tên", icon: "✎", action: () => renameAlbum(album) },
-    { label: album.shared ? "Người được chia sẻ" : "Chia sẻ với người trong nhà", icon: "♡", action: () => openMembers(album) },
-    { label: "Chuyển vào thư mục", icon: "📁", action: () => moveAlbum(album) },
+    { label: "Đổi tên", icon: "edit", action: () => renameAlbum(album) },
+    { label: album.shared ? "Người được chia sẻ" : "Chia sẻ với người trong nhà", icon: "people", action: () => openMembers(album) },
+    { label: "Chuyển vào thư mục", icon: "folder", action: () => moveAlbum(album) },
     ...sorts.map(([value, label]) => ({ label: "Sắp xếp: " + label, checked: album.sort_order === value, action: () => updateAlbum(album, { sort_order: value }) })),
-    { label: "Tải cả album (ZIP)", icon: "⤓", action: () => downloadAlbum(album) },
-    { label: "Xoá album", icon: "🗑", destructive: true, action: () => deleteAlbum(album) },
+    { label: "Tải cả album (ZIP)", icon: "download", action: () => downloadAlbum(album) },
+    { label: "Xoá album", icon: "trash", destructive: true, action: () => deleteAlbum(album) },
   ]));
 }
 
 async function updateAlbum(album, patch) {
   try {
     await apiJSON("/v1/albums/" + album.id, "PATCH", patch);
-    openCollectionRoute({ name: "album", arg: album.id });
+    reopen("album", album.id);
   } catch (error) {
     handleError(error);
   }
@@ -1688,7 +2065,7 @@ async function renameAlbum(album) {
 }
 
 async function deleteAlbum(album) {
-  if (!confirm("Xoá album \"" + album.name + "\"? Ảnh trong album vẫn còn trong Thư viện." + (album.shared ? " Người được chia sẻ sẽ không xem được nữa." : ""))) return;
+  if (!(await askConfirm("Xoá album \"" + album.name + "\"?", "Ảnh trong album vẫn còn trong Thư viện." + (album.shared ? " Người được chia sẻ sẽ không xem được nữa." : ""), "Xoá album"))) return;
   try {
     await apiJSON("/v1/albums/" + album.id, "DELETE");
     toast("Đã xoá album");
@@ -1699,7 +2076,7 @@ async function deleteAlbum(album) {
 }
 
 async function leaveAlbum(album) {
-  if (!confirm("Rời album \"" + album.name + "\"? Ảnh bạn đã thêm vào album này cũng sẽ được bỏ ra.")) return;
+  if (!(await askConfirm("Rời album \"" + album.name + "\"?", "Ảnh bạn đã thêm vào album này cũng sẽ được bỏ ra.", "Rời album"))) return;
   try {
     await apiJSON("/v1/albums/" + album.id + "/leave", "POST", {});
     go("shared");
@@ -1732,7 +2109,7 @@ async function openMembers(album) {
         await apiJSON("/v1/albums/" + album.id + "/members", "PUT", { user_ids: choices.filter(({ box }) => box.checked).map(({ person }) => person.id) });
         if (canAdd.checked !== album.members_can_add) await apiJSON("/v1/albums/" + album.id, "PATCH", { members_can_add: canAdd.checked });
         closeSheet();
-        openCollectionRoute({ name: "album", arg: album.id });
+        reopen("album", album.id);
       } catch (failure) {
         handleError(failure, error);
       }
@@ -1759,7 +2136,7 @@ async function moveAlbum(album) {
   openSheet("Chuyển \"" + album.name + "\" vào", menu([
     { label: "Không thuộc thư mục nào", checked: !album.folder_id, action: () => updateAlbum(album, { folder_id: "" }) },
     ...folderOptions().map(({ folder, depth }) => ({
-      label: "  ".repeat(depth) + "📁 " + folder.name, checked: album.folder_id === folder.id,
+      label: "  ".repeat(depth) + folder.name, icon: "folder", checked: album.folder_id === folder.id,
       action: () => updateAlbum(album, { folder_id: folder.id }),
     })),
   ]));
@@ -1768,21 +2145,21 @@ async function moveAlbum(album) {
 function renderFolder(folder) {
   collectionHeader({
     title: folder.name,
-    back: folder.parent_id ? "‹ Thư mục" : "‹ Album",
+    back: folder.parent_id ? "Thư mục" : "Album",
     select: false,
     more: () => openSheet(folder.name, menu([
-      { label: "Album mới trong thư mục", icon: "❏", action: () => createAlbum({ folderID: folder.id }) },
-      { label: "Thư mục con mới", icon: "📁", action: () => createFolder(folder.id) },
-      { label: "Đổi tên", icon: "✎", action: () => renameFolder(folder) },
-      { label: "Chuyển vào thư mục khác", icon: "↗︎", action: () => moveFolder(folder) },
-      { label: "Xoá thư mục", icon: "🗑", destructive: true, action: () => deleteFolder(folder) },
+      { label: "Album mới trong thư mục", icon: "album", action: () => createAlbum({ folderID: folder.id }) },
+      { label: "Thư mục con mới", icon: "folder", action: () => createFolder(folder.id) },
+      { label: "Đổi tên", icon: "edit", action: () => renameFolder(folder) },
+      { label: "Chuyển vào thư mục khác", icon: "move", action: () => moveFolder(folder) },
+      { label: "Xoá thư mục", icon: "trash", destructive: true, action: () => deleteFolder(folder) },
     ])),
   });
   const folders = albumsCache.folders.filter((candidate) => candidate.parent_id === folder.id);
   const albums = albumsCache.albums.filter((album) => album.folder_id === folder.id);
   $("collection-folders").replaceChildren(...folders.map(folderCard), ...albums.map(albumCard));
   collectionView.collection.empty.hidden = folders.length + albums.length > 0;
-  collectionView.collection.empty.textContent = "Thư mục trống. Bấm ⋯ để tạo album trong thư mục.";
+  collectionView.collection.empty.textContent = "Thư mục trống. Bấm nút ba chấm để tạo album trong thư mục.";
 }
 
 async function renameFolder(folder) {
@@ -1790,8 +2167,7 @@ async function renameFolder(folder) {
   if (!name) return;
   try {
     await apiJSON("/v1/album-folders/" + folder.id, "PATCH", { name });
-    await fetchAlbums();
-    openCollectionRoute({ name: "folder", arg: folder.id });
+    reopen("folder", folder.id);
   } catch (error) {
     handleError(error);
   }
@@ -1812,8 +2188,7 @@ function moveFolder(folder) {
   const move = async (parent) => {
     try {
       await apiJSON("/v1/album-folders/" + folder.id, "PATCH", { parent_id: parent });
-      await fetchAlbums();
-      openCollectionRoute({ name: "folder", arg: folder.id });
+      reopen("folder", folder.id);
     } catch (error) {
       handleError(error);
     }
@@ -1821,13 +2196,13 @@ function moveFolder(folder) {
   openSheet("Chuyển \"" + folder.name + "\" vào", menu([
     { label: "Ngoài cùng", checked: !folder.parent_id, action: () => move("") },
     ...folderOptions(folder.id).filter(({ folder: option }) => !skip.has(option.id)).map(({ folder: option, depth }) => ({
-      label: "  ".repeat(depth) + "📁 " + option.name, checked: folder.parent_id === option.id, action: () => move(option.id),
+      label: "  ".repeat(depth) + option.name, icon: "folder", checked: folder.parent_id === option.id, action: () => move(option.id),
     })),
   ]));
 }
 
 async function deleteFolder(folder) {
-  if (!confirm("Xoá thư mục \"" + folder.name + "\"? Album và thư mục bên trong được chuyển ra ngoài, không mất ảnh nào.")) return;
+  if (!(await askConfirm("Xoá thư mục \"" + folder.name + "\"?", "Album và thư mục bên trong được chuyển ra ngoài, không mất ảnh nào.", "Xoá thư mục"))) return;
   try {
     await apiJSON("/v1/album-folders/" + folder.id, "DELETE");
     await fetchAlbums();
@@ -1845,21 +2220,18 @@ async function renamePlace(place) {
 async function labelPlace(place, name) {
   try {
     await apiJSON("/v1/places/" + encodeURIComponent(place.cell), name ? "PUT" : "DELETE", name ? { name } : undefined);
-    openCollectionRoute({ name: "place", arg: place.cell });
+    reopen("place", place.cell);
   } catch (error) {
     handleError(error);
   }
 }
 
 async function trashAll(action) {
-  const message = action === "empty"
-    ? "Xoá vĩnh viễn mọi mục trong Đã xoá gần đây? Không thể hoàn tác."
-    : "Khôi phục mọi mục trong Đã xoá gần đây?";
-  if (!confirm(message)) return;
+  if (action === "empty" && !(await askConfirm("Xoá vĩnh viễn tất cả?", "Mọi mục trong Đã xoá gần đây sẽ mất hẳn. Không thể hoàn tác.", "Xoá vĩnh viễn"))) return;
   try {
     const result = await apiJSON("/v1/assets/trash/" + (action === "empty" ? "empty" : "restore"), "POST", {});
     toast((action === "empty" ? "Đã xoá vĩnh viễn " : "Đã khôi phục ") + plural(result.changed, "mục"));
-    openCollectionRoute({ name: "smart", arg: "trash" });
+    reopen("smart", "trash");
   } catch (error) {
     handleError(error);
   }
@@ -1869,6 +2241,7 @@ async function trashAll(action) {
 
 async function openAlbumPicker(items) {
   if (!items.length) return;
+  const { ids } = selection;
   let data;
   try {
     data = await fetchAlbums();
@@ -1879,9 +2252,9 @@ async function openAlbumPicker(items) {
   const targets = data.albums.filter((album) => album.can_add);
   const add = async (album) => {
     try {
-      const result = await apiJSON("/v1/albums/" + album.id + "/assets", "POST", { ids: withLiveVideos(items) });
-      toast(result.changed ? "Đã thêm vào \"" + album.name + "\"" : "Đã có sẵn trong \"" + album.name + "\"");
-      endSelection();
+      const added = await addToAlbum(album, withLiveVideos(items));
+      toast(added ? "Đã thêm vào \"" + album.name + "\"" : "Đã có sẵn trong \"" + album.name + "\"");
+      if (selection.ids === ids) endSelection();
     } catch (error) {
       handleError(error);
     }
@@ -1892,14 +2265,14 @@ async function openAlbumPicker(items) {
       const album = await createAlbum({ assetIDs: withLiveVideos(items), open: false });
       if (album) {
         toast("Đã tạo album \"" + album.name + "\"");
-        endSelection();
+        if (selection.ids === ids) endSelection();
       }
-    } }, "＋ Album mới"),
+    } }, iconNode("plus"), "Album mới"),
     el("ul", { class: "picker-list" }, targets.map((album) => el("li", {}, el("button", { onclick: () => {
       closeSheet();
       add(album);
     } },
-      el("span", { class: "picker-cover" }, album.cover_url ? el("img", { alt: "", src: album.cover_url }) : "❏"),
+      el("span", { class: "picker-cover" }, album.cover_url ? el("img", { alt: "", src: album.cover_url }) : iconNode("album")),
       el("span", { class: "picker-text" }, album.name, el("small", { text: plural(album.count, "mục") + (album.is_owner ? "" : " · của " + album.owner_name) })))))));
 }
 
@@ -1941,24 +2314,26 @@ function shareItems(items) {
   if (!items.length) return;
   const entries = [];
   if (canShareFiles()) {
-    entries.push({ label: "Lưu vào app Ảnh / Chia sẻ…", icon: "⤴︎", action: () => prepareShare(items) });
+    entries.push({ label: "Lưu vào app Ảnh / Chia sẻ…", icon: "share", action: () => prepareShare(items) });
   }
   if (items.length === 1) {
-    entries.push({ label: "Tải bản gốc", icon: "⤓", action: () => downloadOriginal(items[0]) });
-    if (items[0].live_video) entries.push({ label: "Tải video của Live Photo", icon: "◎", action: () => downloadOriginal({ ...items[0].live_video }) });
+    entries.push({ label: "Tải bản gốc", icon: "download", action: () => downloadOriginal(items[0]) });
+    if (items[0].live_video) entries.push({ label: "Tải video của Live Photo", icon: "live", action: () => downloadOriginal({ ...items[0].live_video }) });
   }
-  entries.push({ label: items.length === 1 ? "Tải về dạng ZIP" : "Tải " + plural(items.length, "mục") + " (ZIP)", icon: "🗜", action: () => downloadZip(items.map((item) => item.id)) });
+  entries.push({ label: items.length === 1 ? "Tải về dạng ZIP" : "Tải " + plural(items.length, "mục") + " (ZIP)", icon: "zip", action: () => downloadZip(items.flatMap((item) => (item.pairedByName ? [item.id, item.live_video.id] : [item.id]))) });
   openSheet(items.length === 1 ? "Chia sẻ" : "Chia sẻ " + plural(items.length, "mục"), menu(entries),
     el("p", { class: "muted small", text: "Bản gốc được giữ nguyên, không nén. Trên iPhone, chọn \"Lưu hình ảnh/Lưu video\" để cất vào app Ảnh." }));
 }
 
 async function prepareShare(items, files = null) {
   const epoch = libraryLockEpoch;
+  const { ids } = selection;
   const bar = el("progress", { class: "sheet-progress", max: "1", value: "0" });
   const status = el("p", { class: "muted", text: "Đang tải bản gốc…" });
   openSheet("Chuẩn bị lưu", status, bar);
   try {
     files = files || (await filesFor(items, (fraction) => {
+      if (!status.isConnected) throw new Error("closed"); // the rest is not wanted
       bar.value = fraction;
     }));
   } catch (error) {
@@ -1967,7 +2342,7 @@ async function prepareShare(items, files = null) {
     return;
   }
   // Safari needs a fresh tap to open the share sheet after a download.
-  if (epoch !== libraryLockEpoch) return;
+  if (epoch !== libraryLockEpoch || !status.isConnected) return;
   openSheet("Sẵn sàng",
     el("p", { text: plural(files.length, "tệp") + " · " + formatBytes(files.reduce((sum, file) => sum + file.size, 0)) }),
     el("button", { class: "primary", onclick: async () => {
@@ -1975,7 +2350,7 @@ async function prepareShare(items, files = null) {
       try {
         await navigator.share({ files });
         closeSheet();
-        endSelection();
+        if (selection.ids === ids) endSelection();
       } catch (error) {
         if (error.name !== "AbortError") toast("Không mở được bảng chia sẻ: " + error.message);
       }
@@ -1997,7 +2372,9 @@ async function downloadOriginal(item) {
 }
 
 async function downloadZip(ids) {
+  if (ids.length > MAX_BATCH) return toast("Mỗi file ZIP chứa tối đa " + MAX_BATCH.toLocaleString("vi-VN") + " mục. Hãy chọn ít hơn.");
   const epoch = libraryLockEpoch;
+  const selected = selection.ids;
   try {
     const result = await apiJSON("/v1/assets/download", "POST", { ids });
     if (epoch !== libraryLockEpoch) return;
@@ -2006,7 +2383,7 @@ async function downloadZip(ids) {
     document.body.append(link);
     link.click();
     link.remove();
-    endSelection();
+    if (selection.ids === selected) endSelection();
   } catch (error) {
     handleError(error);
   }
@@ -2022,7 +2399,7 @@ async function downloadAlbum(album) {
       const page = await apiJSON("/v1/assets?" + query);
       for (const item of page.assets) ids.push(item.id);
       cursor = page.next_cursor || "";
-    } while (cursor && ids.length < 1000);
+    } while (cursor && ids.length <= MAX_BATCH);
     if (!ids.length) return toast("Album trống.");
     downloadZip(ids);
   } catch (error) {
@@ -2031,248 +2408,19 @@ async function downloadAlbum(album) {
 }
 
 // ensureFresh re-issues view tickets for an item opened long after its list
-// was loaded (tickets last 10 minutes).
-async function ensureFresh(item) {
-  if (item.ticketsAt && Date.now() - item.ticketsAt < TICKET_MAX_AGE_MS) return item;
+// was loaded (tickets for originals last 10 minutes, previews an hour or more).
+async function ensureFresh(item, maxAge = TICKET_MAX_AGE_MS) {
+  if (item.ticketsAt && Date.now() - item.ticketsAt < maxAge) return item;
   const fresh = await apiJSON("/v1/assets/" + item.id + "?tickets=1");
   item.view_url = fresh.view_url;
   item.thumbnail_url = fresh.thumbnail_url || item.thumbnail_url;
+  item.display_url = fresh.display_url;
   if (fresh.live_video && item.live_video) item.live_video.view_url = fresh.live_video.view_url;
   item.ticketsAt = Date.now();
   return item;
 }
 
-// ---------------------------------------------------------------- viewer
-
-const viewer = {
-  collection: null,
-  index: -1,
-  item: null,
-  media: null,
-  scale: 1,
-  x: 0,
-  y: 0,
-  slideshow: null,
-  token: 0,
-};
-
-function viewerContext() {
-  return (viewer.collection && viewer.collection.options.context) || {};
-}
-
-function openViewer(collection, index) {
-  if (index < 0) return;
-  viewer.collection = collection;
-  $("viewer").hidden = false;
-  document.body.classList.add("no-scroll");
-  showItem(index);
-}
-
-function closeViewer() {
-  viewer.token++;
-  viewer.collection = null;
-  if ($("viewer").hidden) return;
-  stopSlideshow();
-  exitTrim();
-  $("viewer").hidden = true;
-  $("viewer").classList.remove("chrome-hidden");
-  $("viewer-stage").replaceChildren();
-  viewer.media = null;
-  viewer.item = null;
-  if ($("sheet-backdrop").hidden) document.body.classList.remove("no-scroll");
-}
-
-async function showItem(index) {
-  const collection = viewer.collection;
-  const initialToken = viewer.token;
-  if (!collection || index < 0) return;
-  if (index >= collection.items.length) {
-    if (!collection.done) await collection.loadMore();
-    if (index >= collection.items.length) return;
-  }
-  if (initialToken !== viewer.token || collection !== viewer.collection || $("viewer").hidden) return;
-  const token = ++viewer.token;
-  viewer.index = index;
-  let item = collection.items[index];
-  viewer.item = item;
-  resetZoom();
-  try {
-    item = await ensureFresh(item);
-  } catch (error) {
-    handleError(error);
-  }
-  if (token !== viewer.token) return;
-  renderViewerChrome(item);
-  const stage = $("viewer-stage");
-  let media;
-  if (isVideo(item)) {
-    media = el("video", { controls: true, playsinline: true, preload: "metadata", src: item.view_url });
-  } else {
-    media = el("img", { alt: item.original_filename, src: item.view_url, draggable: "false" });
-    media.addEventListener("error", () => {
-      stage.replaceChildren(el("p", { text: "Trình duyệt này không hiển thị được định dạng ảnh. Bấm ⤴︎ → Tải bản gốc để mở bằng app Ảnh." }));
-    }, { once: true });
-  }
-  stage.replaceChildren(media);
-  viewer.media = media;
-  if (viewer.slideshow && isVideo(item)) {
-    media.autoplay = true;
-    media.muted = false;
-    media.addEventListener("ended", () => nextSlide(), { once: true });
-  }
-  $("viewer-prev").disabled = index === 0;
-  $("viewer-next").disabled = collection.done && index >= collection.items.length - 1;
-  // Warm the neighbours so swiping feels instant.
-  for (const neighbour of [collection.items[index + 1], collection.items[index - 1]]) {
-    if (neighbour && !isVideo(neighbour) && neighbour.view_url && Date.now() - (neighbour.ticketsAt || 0) < TICKET_MAX_AGE_MS) {
-      new Image().src = neighbour.view_url;
-    }
-  }
-  if (index >= collection.items.length - 5 && !collection.done) collection.loadMore();
-}
-
-function renderViewerChrome(item) {
-  const taken = item.captured_at ? new Date(item.captured_at) : new Date(item.created_at);
-  $("viewer-date").textContent = dayLabel(taken) + " " + timeFormat.format(taken);
-  $("viewer-place").textContent = [item.mine ? "" : item.owner_name, placeText(item) || item.original_filename].filter(Boolean).join(" · ");
-  $("viewer-live").hidden = !item.live_video;
-  const caption = $("viewer-caption");
-  caption.hidden = !item.caption;
-  caption.textContent = item.caption || "";
-  const context = viewerContext();
-  const album = context.album;
-  const actions = [];
-  if (item.trashed_at) {
-    actions.push(actionButton("↺", "Khôi phục", () => viewerBatch("restore")));
-    actions.push(actionButton("🗑", "Xoá vĩnh viễn", () => viewerBatch("purge"), { danger: true }));
-  } else {
-    actions.push(actionButton("⤴︎", "Chia sẻ", () => shareItems([item])));
-    if (album && album.shared) {
-      actions.push(actionButton(item.liked ? "♥" : "♡", item.like_count ? String(item.like_count) : "Thích", () => toggleLike(item), { on: item.liked }));
-      actions.push(actionButton("💬", item.comment_count ? String(item.comment_count) : "Bình luận", () => openComments(item)));
-    } else if (item.mine) {
-      actions.push(actionButton(item.favorite ? "♥" : "♡", "Yêu thích", () => toggleFavorite(item), { on: item.favorite }));
-    }
-    actions.push(actionButton("ⓘ", "Thông tin", () => openInfo(item)));
-    if (isVideo(item)) actions.push(actionButton("✂︎", "Cắt", () => enterTrim(item)));
-    if (item.mine) actions.push(actionButton("🗑", "Xoá", () => viewerBatch("trash"), { danger: true }));
-  }
-  $("viewer-actions").replaceChildren(...actions);
-}
-
-function viewerStep(delta) {
-  const next = viewer.index + delta;
-  if (next < 0) return;
-  showItem(next);
-}
-
-function nextSlide() {
-  if (!viewer.slideshow) return;
-  const collection = viewer.collection;
-  if (viewer.index >= collection.items.length - 1 && collection.done) {
-    stopSlideshow();
-    toast("Hết trình chiếu");
-    return;
-  }
-  viewerStep(1);
-  scheduleSlide();
-}
-
-function scheduleSlide() {
-  clearTimeout(viewer.slideshow);
-  viewer.slideshow = setTimeout(() => {
-    if (viewer.item && isVideo(viewer.item)) return; // videos advance when they end
-    nextSlide();
-  }, 3500);
-}
-
-function startSlideshow() {
-  viewer.slideshow = -1;
-  $("viewer").classList.add("chrome-hidden");
-  scheduleSlide();
-  if (viewer.item && isVideo(viewer.item) && viewer.media) {
-    viewer.media.addEventListener("ended", () => nextSlide(), { once: true });
-    viewer.media.play().catch(() => {});
-  }
-  toast("Trình chiếu · chạm để dừng");
-}
-
-function stopSlideshow() {
-  if (!viewer.slideshow) return;
-  clearTimeout(viewer.slideshow);
-  viewer.slideshow = null;
-  $("viewer").classList.remove("chrome-hidden");
-}
-
-async function toggleFavorite(item) {
-  const collection = viewer.collection;
-  const token = viewer.token;
-  try {
-    await apiJSON("/v1/assets/" + item.id, "PATCH", { favorite: !item.favorite });
-    item.favorite = !item.favorite;
-    collection.refresh(item);
-    if (token === viewer.token) renderViewerChrome(item);
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-async function toggleLike(item) {
-  const album = viewerContext().album;
-  try {
-    await apiJSON("/v1/albums/" + album.id + "/likes", "POST", { asset_id: item.id, liked: !item.liked });
-    item.liked = !item.liked;
-    item.like_count = Math.max(0, (item.like_count || 0) + (item.liked ? 1 : -1));
-    renderViewerChrome(item);
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-async function viewerBatch(action) {
-  const item = viewer.item;
-  const collection = viewer.collection;
-  const index = viewer.index;
-  const token = viewer.token;
-  const messages = {
-    trash: "Xoá mục này? Nó sẽ nằm trong \"Đã xoá gần đây\" 30 ngày.",
-    purge: "Xoá vĩnh viễn mục này? Không thể hoàn tác.",
-  };
-  if (messages[action] && !confirm(messages[action])) return;
-  try {
-    await apiJSON("/v1/assets/batch", "POST", { ids: withLiveVideos([item]), action });
-    collection.remove([item.id]);
-    toast({ trash: "Đã chuyển vào Đã xoá gần đây", purge: "Đã xoá vĩnh viễn", restore: "Đã khôi phục", hide: "Đã ẩn", unhide: "Đã bỏ ẩn" }[action]);
-    if (token !== viewer.token) {
-      if (viewer.collection === collection && viewer.item && viewer.item.id !== item.id) {
-        const currentIndex = collection.items.findIndex((candidate) => candidate.id === viewer.item.id);
-        if (currentIndex >= 0) viewer.index = currentIndex;
-      }
-      return;
-    }
-    if (!collection.items.length) closeViewer();
-    else showItem(Math.min(index, collection.items.length - 1));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-function openViewerMenu() {
-  const item = viewer.item;
-  if (!item) return;
-  const context = viewerContext();
-  const album = context.album;
-  openSheet(item.original_filename, menu([
-    item.mine && !item.trashed_at ? { label: "Thêm vào album", icon: "＋", action: () => openAlbumPicker([item]) } : null,
-    item.mine && !item.trashed_at ? { label: item.hidden ? "Bỏ ẩn" : "Ẩn", icon: "⊘", action: () => viewerBatch(item.hidden ? "unhide" : "hide") } : null,
-    album && album.is_owner ? { label: "Đặt làm ảnh bìa album", icon: "▣", action: () => setCover(album, item) } : null,
-    album && (album.is_owner || item.mine) ? { label: "Bỏ khỏi album", icon: "⊖", action: () => removeCurrentFromAlbum(album, item) } : null,
-    { label: "Trình chiếu", icon: "▶︎", action: () => startSlideshow() },
-    { label: "Tải bản gốc", icon: "⤓", action: () => downloadOriginal(item) },
-    item.live_video ? { label: "Tải video của Live Photo", icon: "◎", action: () => downloadOriginal({ ...item.live_video }) } : null,
-    item.latitude !== undefined && item.latitude !== null ? { label: "Mở trong Bản đồ", icon: "⌖", action: () => window.open(mapsLink(item.latitude, item.longitude, item.place_name), "_blank", "noopener") } : null,
-  ]));
-}
+// ---------------------------------------------------------------- photo details and comments
 
 async function setCover(album, item) {
   try {
@@ -2283,37 +2431,17 @@ async function setCover(album, item) {
   }
 }
 
-async function removeCurrentFromAlbum(album, item) {
-  const collection = viewer.collection;
-  const index = viewer.index;
-  const token = viewer.token;
-  try {
-    await apiJSON("/v1/albums/" + album.id + "/assets/remove", "POST", { ids: withLiveVideos([item]) });
-    collection.remove([item.id]);
-    toast("Đã bỏ khỏi album");
-    if (token !== viewer.token) {
-      if (viewer.collection === collection && viewer.item && viewer.item.id !== item.id) {
-        const currentIndex = collection.items.findIndex((candidate) => candidate.id === viewer.item.id);
-        if (currentIndex >= 0) viewer.index = currentIndex;
-      }
-      return;
-    }
-    if (!collection.items.length) closeViewer();
-    else showItem(Math.min(index, collection.items.length - 1));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
 async function openInfo(item) {
-  const body = openSheet("Thông tin", el("p", { class: "muted", text: "Đang tải…" }));
+  const loading = el("p", { class: "muted", text: "Đang tải…" });
+  openSheet("Thông tin", loading);
   let detail;
   try {
     detail = await apiJSON("/v1/assets/" + item.id);
   } catch (error) {
-    handleError(error, body);
+    handleError(error, loading);
     return;
   }
+  if (!loading.isConnected) return; // closed while loading
   const details = detail.details || {};
   const facts = [];
   const fact = (label, value) => {
@@ -2346,7 +2474,7 @@ async function openInfo(item) {
       try {
         await apiJSON("/v1/assets/" + item.id, "PATCH", { caption: caption.value });
         item.caption = caption.value.trim();
-        renderViewerChrome(item);
+        if (viewer.item === item) renderViewerChrome(item);
         status.textContent = "Đã lưu ✓";
       } catch (error) {
         handleError(error, status);
@@ -2378,7 +2506,7 @@ async function openComments(item) {
       } }, "Xoá") : null)));
     if (!comments.length) list.replaceChildren(el("li", { class: "muted small", text: "Chưa có bình luận." }));
     item.comment_count = comments.length;
-    renderViewerChrome(item);
+    if (viewer.item === item) renderViewerChrome(item);
   };
   const load = async () => {
     try {
@@ -2401,169 +2529,6 @@ async function openComments(item) {
   load();
 }
 
-// Live Photos play their motion while the LIVE badge is tapped or the photo
-// is pressed and held, like Photos.
-function playLive() {
-  const item = viewer.item;
-  if (!item || !item.live_video || !item.live_video.view_url) return;
-  const stage = $("viewer-stage");
-  if (stage.querySelector("video.live-motion")) return;
-  const video = el("video", { class: "live-motion", playsinline: true, autoplay: true, src: item.live_video.view_url });
-  video.addEventListener("ended", stopLive, { once: true });
-  video.addEventListener("error", stopLive, { once: true });
-  stage.append(video);
-  if (viewer.media) viewer.media.hidden = true;
-}
-
-function stopLive() {
-  const video = $("viewer-stage").querySelector("video.live-motion");
-  if (video) {
-    video.pause();
-    video.remove();
-  }
-  if (viewer.media) viewer.media.hidden = false;
-}
-
-// ---------------------------------------------------------------- viewer gestures
-
-function resetZoom() {
-  viewer.scale = 1;
-  viewer.x = 0;
-  viewer.y = 0;
-  applyTransform();
-}
-
-function applyTransform(dragX = 0, dragY = 0, dragging = false) {
-  const media = viewer.media;
-  if (!media) return;
-  media.classList.toggle("dragging", dragging);
-  media.style.setProperty("transform", "translate(" + (viewer.x + dragX) + "px, " + (viewer.y + dragY) + "px) scale(" + viewer.scale + ")");
-}
-
-function enableViewerGestures() {
-  const stage = $("viewer-stage");
-  const pointers = new Map();
-  let gesture = null;
-  let lastTap = 0;
-  let tapTimer = null;
-  let holdTimer = null;
-
-  stage.addEventListener("pointerdown", (event) => {
-    if (!$("trimmer").hidden) return;
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.size === 2) {
-      clearTimeout(holdTimer);
-      const [a, b] = [...pointers.values()];
-      gesture = { kind: "pinch", distance: Math.hypot(a.x - b.x, a.y - b.y), scale: viewer.scale };
-      return;
-    }
-    gesture = { kind: "pending", x: event.clientX, y: event.clientY, time: Date.now(), video: event.target.tagName === "VIDEO" };
-    if (viewer.item && viewer.item.live_video && !gesture.video) {
-      holdTimer = setTimeout(() => {
-        if (gesture && gesture.kind === "pending") {
-          gesture.kind = "hold";
-          playLive();
-        }
-      }, 450);
-    }
-  });
-
-  stage.addEventListener("pointermove", (event) => {
-    if (!pointers.has(event.pointerId) || !gesture) return;
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (gesture.kind === "pinch" && pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      viewer.scale = Math.min(5, Math.max(1, gesture.scale * Math.hypot(a.x - b.x, a.y - b.y) / gesture.distance));
-      if (viewer.scale === 1) {
-        viewer.x = 0;
-        viewer.y = 0;
-      }
-      applyTransform(0, 0, true);
-      return;
-    }
-    const dx = event.clientX - gesture.x;
-    const dy = event.clientY - gesture.y;
-    if (gesture.kind === "pending" && Math.hypot(dx, dy) > 10) {
-      clearTimeout(holdTimer);
-      if (viewer.scale > 1) gesture.kind = "pan";
-      else if (gesture.video && Math.abs(dy) > Math.abs(dx)) gesture.kind = "none";
-      else gesture.kind = Math.abs(dx) > Math.abs(dy) ? "swipe" : "dismiss";
-    }
-    if (gesture.kind === "pan") applyTransform(dx, dy, true);
-    else if (gesture.kind === "swipe") applyTransform(dx, 0, true);
-    else if (gesture.kind === "dismiss" && dy > 0) applyTransform(0, dy, true);
-  });
-
-  const finish = (event) => {
-    clearTimeout(holdTimer);
-    if (!pointers.has(event.pointerId)) return;
-    const start = gesture;
-    pointers.delete(event.pointerId);
-    if (!start) return;
-    if (start.kind === "pinch") {
-      if (pointers.size === 0) gesture = null;
-      return;
-    }
-    gesture = null;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    if (start.kind === "hold") {
-      stopLive();
-    } else if (start.kind === "pan") {
-      viewer.x += dx;
-      viewer.y += dy;
-      applyTransform();
-    } else if (start.kind === "swipe") {
-      applyTransform();
-      if (dx < -70) viewerStep(1);
-      else if (dx > 70) viewerStep(-1);
-    } else if (start.kind === "dismiss") {
-      if (dy > 120) closeViewer();
-      else applyTransform();
-    } else if (start.kind === "pending" && Date.now() - start.time < 350 && !start.video) {
-      if (viewer.slideshow) {
-        stopSlideshow();
-        return;
-      }
-      // Double tap zooms in on the spot; single tap shows or hides controls.
-      if (Date.now() - lastTap < 300) {
-        clearTimeout(tapTimer);
-        lastTap = 0;
-        if (viewer.scale > 1) resetZoom();
-        else {
-          const rect = stage.getBoundingClientRect();
-          viewer.scale = 2.5;
-          viewer.x = (rect.width / 2 - (event.clientX - rect.left)) * 1.5;
-          viewer.y = (rect.height / 2 - (event.clientY - rect.top)) * 1.5;
-          applyTransform();
-        }
-      } else {
-        lastTap = Date.now();
-        tapTimer = setTimeout(() => $("viewer").classList.toggle("chrome-hidden"), 300);
-      }
-    }
-  };
-  stage.addEventListener("pointerup", finish);
-  stage.addEventListener("pointercancel", finish);
-  stage.addEventListener("wheel", (event) => {
-    if (!event.ctrlKey || !viewer.media || isVideo(viewer.item)) return;
-    event.preventDefault();
-    viewer.scale = Math.min(5, Math.max(1, viewer.scale * (event.deltaY < 0 ? 1.1 : 0.9)));
-    if (viewer.scale === 1) resetZoom();
-    else applyTransform();
-  }, { passive: false });
-
-  document.addEventListener("keydown", (event) => {
-    if ($("viewer").hidden || !$("sheet-backdrop").hidden || !$("trimmer").hidden) {
-      if (event.key === "Escape") closeSheet();
-      return;
-    }
-    if (event.key === "ArrowRight") viewerStep(1);
-    else if (event.key === "ArrowLeft") viewerStep(-1);
-    else if (event.key === "Escape") closeViewer();
-  });
-}
-
 // ---------------------------------------------------------------- video cutting
 
 const trim = {
@@ -2575,26 +2540,29 @@ const trim = {
   frame: 0,
   playing: false,
   filmstripToken: 0,
+  listeners: null,
 };
 
-async function enterTrim(item) {
+function setTrimPlaying(playing) {
+  trim.playing = playing;
+  setIcon("trim-play", playing ? "pause" : "play");
+}
+
+function enterTrim(item) {
   stopSlideshow();
-  try {
-    item = await ensureFresh(item);
-  } catch (error) {
-    handleError(error);
-    return;
-  }
+  const { slide } = viewer;
+  if (!slide || !slide.video) return;
+  const { video } = slide;
   trim.item = item;
-  const video = el("video", { playsinline: true, preload: "auto", src: item.view_url });
-  video.muted = false;
-  $("viewer-stage").replaceChildren(video);
-  viewer.media = video;
   trim.video = video;
+  trim.listeners = new AbortController();
+  video.pause();
+  video.preload = "auto";
+  resetZoom();
+  setTrimPlaying(false);
   $("viewer").classList.add("trimming");
-  $("viewer-actions").hidden = true;
-  $("viewer-live").hidden = true;
   $("trimmer").hidden = false;
+  fitSlide(slide);
   $("trim-status").textContent = "Kéo hai cạnh vàng để chọn đoạn cần giữ.";
   const ready = () => {
     trim.duration = video.duration || (item.duration_ms || 0) / 1000;
@@ -2603,27 +2571,29 @@ async function enterTrim(item) {
     layoutTrim();
     buildFilmstrip(item);
   };
+  const { signal } = trim.listeners;
   if (video.readyState >= 1) ready();
-  else video.addEventListener("loadedmetadata", ready, { once: true });
+  else video.addEventListener("loadedmetadata", ready, { once: true, signal });
   video.addEventListener("timeupdate", () => {
     if (trim.playing && video.currentTime >= trim.end) {
       video.pause();
-      trim.playing = false;
-      $("trim-play").textContent = "▶";
+      setTrimPlaying(false);
       video.currentTime = trim.start;
     }
     layoutTrim();
-  });
+  }, { signal });
 }
 
 function exitTrim() {
   if ($("trimmer").hidden) return;
   trim.filmstripToken++;
-  trim.playing = false;
+  trim.listeners.abort();
+  trim.video.pause();
+  trim.video = null;
   $("trimmer").hidden = true;
   $("viewer").classList.remove("trimming");
-  $("viewer-actions").hidden = false;
   $("trim-strip").replaceChildren();
+  for (const slide of viewer.slides.values()) fitSlide(slide);
 }
 
 function trackGeometry() {
@@ -2668,6 +2638,7 @@ async function buildFilmstrip(item) {
   strip.replaceChildren(...Array.from({ length: count }, () => el("img", { alt: "" })));
   const probe = document.createElement("video");
   try {
+    await ensureFresh(item);
     for (let index = 0; index < count; index++) {
       if (token !== trim.filmstripToken) break;
       await videoFrame(item.view_url, ((index + 0.5) / count) * trim.duration, probe);
@@ -2688,7 +2659,7 @@ function seekPreview(seconds) {
   if (trim.frame) return;
   trim.frame = requestAnimationFrame(() => {
     trim.frame = 0;
-    video.currentTime = trim.pendingSeek;
+    if (trim.video === video) video.currentTime = trim.pendingSeek;
   });
 }
 
@@ -2707,8 +2678,7 @@ function enableTrimGestures() {
       handle.dragging = true;
       if (trim.playing) {
         trim.video.pause();
-        trim.playing = false;
-        $("trim-play").textContent = "▶";
+        setTrimPlaying(false);
       }
     });
     handle.addEventListener("pointermove", (event) => {
@@ -2747,22 +2717,14 @@ function enableTrimGestures() {
     if (!video) return;
     if (trim.playing) {
       video.pause();
-      trim.playing = false;
-      $("trim-play").textContent = "▶";
+      setTrimPlaying(false);
       return;
     }
     if (video.currentTime < trim.start || video.currentTime >= trim.end - 0.05) video.currentTime = trim.start;
-    trim.playing = true;
-    $("trim-play").textContent = "❚❚";
-    video.play().catch(() => {
-      trim.playing = false;
-      $("trim-play").textContent = "▶";
-    });
+    setTrimPlaying(true);
+    video.play().catch(() => setTrimPlaying(false));
   });
-  $("trim-cancel").addEventListener("click", () => {
-    exitTrim();
-    showItem(viewer.index);
-  });
+  $("trim-cancel").addEventListener("click", exitTrim);
   $("trim-save").addEventListener("click", () => saveClip());
 }
 
@@ -2781,8 +2743,8 @@ function saveClip() {
   const item = trim.item;
   if (!item) return;
   const entries = [];
-  if (canShareFiles()) entries.push({ label: "Lưu đoạn này vào app Ảnh", icon: "⤴︎", action: () => shareClip(item) });
-  entries.push({ label: "Tải đoạn này về", icon: "⤓", action: async () => {
+  if (canShareFiles()) entries.push({ label: "Lưu đoạn này vào app Ảnh", icon: "share", action: () => shareClip(item) });
+  entries.push({ label: "Tải đoạn này về", icon: "download", action: async () => {
     const epoch = libraryLockEpoch;
     try {
       await ensureFresh(item);
@@ -2815,7 +2777,7 @@ async function shareClip(item) {
     let received = 0;
     for (;;) {
       const { done, value } = await reader.read();
-      if (epoch !== libraryLockEpoch) { await reader.cancel(); return; }
+      if (epoch !== libraryLockEpoch || !status.isConnected) { await reader.cancel(); return; }
       if (done) break;
       chunks.push(value);
       received += value.length;
@@ -2910,9 +2872,6 @@ async function logout() {
     }).catch(() => null);
   }
   credentials.clear();
-  library.collection.reset();
-  collectionView.collection.reset();
-  peopleCache = null;
   showLogin();
 }
 
@@ -2932,17 +2891,31 @@ const stateLabels = {
   expired: ["Hết hạn, hãy gửi lại", "bad"],
 };
 
-function uploadThumb(upload, assets) {
-  const thumb = el("span", { class: "upload-thumb", text: upload.media_type.startsWith("video/") ? "🎬" : "🖼" });
-  const asset = assets.get(upload.asset_id);
-  const add = (node) => {
-    node.addEventListener("error", () => node.remove(), { once: true });
-    thumb.append(node);
-  };
-  if (asset && asset.thumbnail_url) add(el("img", { alt: "", src: asset.thumbnail_url }));
-  else if (upload.thumbnail_url) add(el("img", { alt: "", src: upload.thumbnail_url }));
-  else if (upload.preview_url && upload.media_type.startsWith("video/")) add(el("video", { muted: true, playsinline: true, preload: "metadata", src: upload.preview_url + "#t=0.1" }));
-  else if (upload.preview_url && upload.media_type.startsWith("image/")) add(el("img", { alt: "", src: upload.preview_url }));
+// uploadPicture picks the best available picture of an upload.
+function uploadPicture(upload, asset) {
+  if (asset && asset.thumbnail_url) return { kind: "asset", url: asset.thumbnail_url };
+  if (upload.thumbnail_url) return { kind: "thumbnail", url: upload.thumbnail_url };
+  if (upload.preview_url && upload.media_type.startsWith("video/")) return { kind: "video", url: upload.preview_url + "#t=0.1" };
+  if (upload.preview_url && upload.media_type.startsWith("image/")) return { kind: "image", url: upload.preview_url };
+  return { kind: "", url: "" };
+}
+
+function mediaIcon(mediaType) {
+  return iconNode(mediaType.startsWith("video/") ? "video" : "photo");
+}
+
+function uploadThumb(upload, picture) {
+  const thumb = el("span", { class: "upload-thumb" }, mediaIcon(upload.media_type));
+  if (!picture.kind) return thumb;
+  const node = picture.kind === "video"
+    ? el("video", { muted: true, playsinline: true, preload: "metadata", src: picture.url })
+    : el("img", { alt: "", src: picture.url });
+  node.addEventListener("error", () => {
+    node.remove();
+    // A finished picture that did not load gets another try at the next check.
+    if (["asset", "thumbnail"].includes(picture.kind)) uploadRows.delete(upload.id);
+  }, { once: true });
+  thumb.append(node);
   return thumb;
 }
 
@@ -2952,6 +2925,42 @@ function uploadMeta(upload) {
   if (upload.duration_ms) parts.push(formatDuration(upload.duration_ms));
   parts.push(formatBytes(upload.expected_size));
   return parts.join(" · ");
+}
+
+// What each server row shows, by upload session. Rows that have not changed
+// are kept, so their pictures do not flicker on every check.
+let uploadRows = new Map();
+
+function uploadRow(upload, assets) {
+  const asset = assets.get(upload.asset_id);
+  const picture = uploadPicture(upload, asset);
+  const shows = JSON.stringify([upload.state, upload.error_code, upload.received_size, upload.cancellable, upload.captured_at, upload.duration_ms, upload.same_as_asset_id, picture.kind]);
+  const before = uploadRows.get(upload.id);
+  if (before && before.shows === shows) return before;
+  let [text, kind] = stateLabels[upload.state] || [upload.state, "busy"];
+  if (upload.state === "expired" && upload.error_code === "cancelled") [text, kind] = ["Đã dừng", "dim"];
+  const fraction = upload.expected_size ? upload.received_size / upload.expected_size : 0;
+  const transferring = upload.state === "uploading" || upload.state === "created";
+  const thumb = before && picture.kind && before.kind === picture.kind ? before.thumb : uploadThumb(upload, picture);
+  thumb.onclick = asset ? () => openSingle(asset) : null;
+  const row = el("div", { class: "upload-row" }, thumb,
+    el("div", { class: "upload-main" },
+      el("div", { class: "name", text: upload.original_filename }),
+      el("div", { class: "state " + kind, text: text + (transferring ? " " + Math.floor(fraction * 100) + "%" : "") }),
+      el("div", { class: "upload-meta", text: uploadMeta(upload) })));
+  if (upload.cancellable) {
+    row.append(el("button", { class: "cancel-upload", "aria-label": "Dừng tải " + upload.original_filename, onclick: () => openCancelSheet(upload, assets) }, iconNode("close")));
+  }
+  const node = el("li", { dataset: { sessionId: upload.id } }, row, transferring ? el("progress", { max: "1", value: String(fraction) }) : null);
+  return { shows, node, thumb, kind: picture.kind };
+}
+
+// syncChildren puts the nodes in order and moves only those out of place.
+function syncChildren(parent, nodes) {
+  nodes.forEach((node, index) => {
+    if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null);
+  });
+  while (parent.children.length > nodes.length) parent.lastElementChild.remove();
 }
 
 async function refreshServerUploads() {
@@ -2971,31 +2980,9 @@ async function refreshServerUploads() {
         // Thumbnails are optional.
       }
     }
-    const rows = body.uploads.map((upload) => {
-      let [text, kind] = stateLabels[upload.state] || [upload.state, "busy"];
-      if (upload.state === "expired" && upload.error_code === "cancelled") [text, kind] = ["Đã dừng", "dim"];
-      const fraction = upload.expected_size ? upload.received_size / upload.expected_size : 0;
-      const transferring = upload.state === "uploading" || upload.state === "created";
-      const stateLine = text + (transferring ? " " + Math.floor(fraction * 100) + "%" : "");
-      const item = el("li", { dataset: { sessionId: upload.id } });
-      const asset = assets.get(upload.asset_id);
-      const thumb = uploadThumb(upload, assets);
-      if (asset) {
-        thumb.addEventListener("click", () => openSingle(asset));
-      }
-      const main = el("div", { class: "upload-main" },
-        el("div", { class: "name", text: upload.original_filename }),
-        el("div", { class: "state " + kind, text: stateLine }),
-        el("div", { class: "upload-meta", text: uploadMeta(upload) }));
-      const row = el("div", { class: "upload-row" }, thumb, main);
-      if (upload.cancellable) {
-        row.append(el("button", { class: "cancel-upload", "aria-label": "Dừng tải " + upload.original_filename, onclick: () => openCancelSheet(upload, assets) }, "✕"));
-      }
-      item.append(row);
-      if (transferring) item.append(el("progress", { max: "1", value: String(fraction) }));
-      return item;
-    });
-    $("server-uploads").replaceChildren(...rows);
+    const rows = body.uploads.map((upload) => uploadRow(upload, assets));
+    uploadRows = new Map(body.uploads.map((upload, index) => [upload.id, rows[index]]));
+    syncChildren($("server-uploads"), rows.map((row) => row.node));
     const known = new Set(body.uploads.map((upload) => upload.id));
     for (const local of $("local-uploads").querySelectorAll("li[data-session-id]")) {
       if (known.has(local.dataset.sessionId)) local.remove();
@@ -3011,14 +2998,14 @@ async function refreshServerUploads() {
 
 // openSingle shows one item (for example from the upload list) in the viewer.
 function openSingle(item) {
-  const single = { items: [item], byID: new Map([[item.id, item]]), tiles: new Map(), done: true, options: { context: {} }, refresh() {}, remove() {}, loadMore() {} };
+  const single = { items: [item], byID: new Map([[item.id, item]]), tiles: new Map(), done: true, options: { context: {} }, refresh() {}, remove() { this.items = []; }, loadMore() {} };
   openViewer(single, 0);
 }
 
 // The ✕ on a stuck upload shows what arrived so far (first frame or top of
 // the photo, capture time, camera) before it is stopped.
 function openCancelSheet(upload, assets) {
-  const preview = el("div", { class: "cancel-preview", text: upload.media_type.startsWith("video/") ? "🎬" : "🖼" });
+  const preview = el("div", { class: "cancel-preview" }, mediaIcon(upload.media_type));
   if (upload.preview_url && upload.media_type.startsWith("video/")) {
     const video = el("video", { muted: true, playsinline: true, controls: true, preload: "metadata", src: upload.preview_url + "#t=0.1" });
     video.addEventListener("error", () => video.remove(), { once: true });
@@ -3078,9 +3065,12 @@ async function uploadFiles(files) {
     const bar = el("progress", { max: "1", value: "0" });
     const cancel = el("button", { class: "cancel-upload", "aria-label": "Huỷ tải " + file.name, onclick: () => {
       controller.cancelled = true;
+      state.textContent = "Đã huỷ";
+      state.className = "state dim";
+      cancel.remove();
       if (controller.request) controller.request.abort();
-    } }, "✕");
-    const thumb = el("span", { class: "upload-thumb", text: file.type.startsWith("video/") ? "🎬" : "🖼" });
+    } }, iconNode("close"));
+    const thumb = el("span", { class: "upload-thumb" }, mediaIcon(file.type));
     if (file.type.startsWith("image/") && file.size < 30 * 1024 * 1024) {
       const image = el("img", { alt: "" });
       image.addEventListener("error", () => image.remove(), { once: true });
@@ -3093,11 +3083,12 @@ async function uploadFiles(files) {
     $("local-uploads").prepend(item);
     try {
       const digest = await sha256Hex(file, (fraction) => {
+        if (controller.cancelled) throw new Error("Đã huỷ");
         bar.value = fraction * 0.2;
       });
-      if (controller.cancelled) throw new Error("Đã huỷ");
       let result;
       for (let attempt = 0; attempt < 5; attempt++) {
+        if (controller.cancelled) throw new Error("Đã huỷ");
         state.textContent = "Đang tải lên…";
         result = await sendFile(file, digest, controller, (fraction) => {
           bar.value = 0.2 + fraction * 0.8;
@@ -3135,6 +3126,7 @@ function sendFile(file, digest, controller, onProgress) {
   return accessToken().then(
     (token) =>
       new Promise((resolve, reject) => {
+        if (controller.cancelled) return reject(new Error("Đã huỷ"));
         const request = new XMLHttpRequest();
         controller.request = request;
         request.open("POST", "/v1/direct-uploads");
@@ -3363,7 +3355,7 @@ async function loadUsage() {
     $("usage-list").replaceChildren(...[
       row("photo", plural(usage.photo_count, "ảnh"), formatBytes(usage.photo_bytes)),
       row("video", plural(usage.video_count, "video"), formatBytes(usage.video_bytes)),
-      row("trash", usage.trash_count === undefined ? "Đã xoá gần đây 🔒" : "Đã xoá gần đây (" + usage.trash_count + ")", usage.trash_bytes === undefined ? "🔒" : formatBytes(usage.trash_bytes)),
+      row("trash", usage.trash_count === undefined ? "Đã xoá gần đây" : "Đã xoá gần đây (" + usage.trash_count + ")", usage.trash_bytes === undefined ? "Đang khoá" : formatBytes(usage.trash_bytes)),
       usage.quota_bytes ? row("", "Hạn mức của bạn", formatBytes(usage.quota_bytes)) : null,
       usage.disk_free_bytes !== undefined && usage.disk_free_bytes !== null ? row("", "Còn trống trên máy chủ", formatBytes(usage.disk_free_bytes)) : null,
     ].filter(Boolean));
@@ -3408,7 +3400,7 @@ async function createKey() {
 }
 
 async function revokeKey(key) {
-  if (!confirm("Thu hồi khoá \"" + key.name + "\"? Phím tắt trên máy đó sẽ không gửi ảnh được nữa.")) return;
+  if (!(await askConfirm("Thu hồi khoá \"" + key.name + "\"?", "Phím tắt trên máy đó sẽ không gửi ảnh được nữa.", "Thu hồi"))) return;
   try {
     const response = await api("/v1/auth/upload-keys/" + encodeURIComponent(key.id), { method: "DELETE" });
     if (!response.ok && response.status !== 404) throw new Error(await problemText(response));
@@ -3534,7 +3526,7 @@ async function rotateRecoveryCodes() {
 }
 
 async function disableMFA() {
-  if (!confirm("Tắt xác thực 2 bước? Mọi thiết bị sẽ bị đăng xuất.")) return;
+  if (!(await askConfirm("Tắt xác thực 2 bước?", "Mọi thiết bị sẽ bị đăng xuất.", "Tắt"))) return;
   $("mfa-settings-error").textContent = "";
   try {
     await postMFA("/v1/auth/mfa/disable", { totp_code: $("mfa-manage-code").value.trim() });
@@ -3549,9 +3541,13 @@ async function disableMFA() {
 // ---------------------------------------------------------------- wiring
 
 document.addEventListener("DOMContentLoaded", () => {
+  // Places in the grid are restored by route(), not by the browser.
+  history.scrollRestoration = "manual";
   applyGridColumns();
   enableDragSelect(library.collection);
   enableDragSelect(collectionView.collection);
+  enableSheetDrag();
+  enableVideoBar();
   enableViewerGestures();
   enableTrimGestures();
   enableDropZone();
@@ -3588,27 +3584,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     endSelection();
   });
-  $("select-all").addEventListener("click", async () => {
-    const collection = selection.collection;
-    if (!collection) return;
-    const everything = collection.done && selection.ids.size >= collection.items.length;
-    if (everything) {
-      for (const id of [...selection.ids]) setSelected(id, false);
-    } else {
-      $("select-count").textContent = "Đang chọn…";
-      await collection.loadAll();
-      for (const item of collection.items) setSelected(item.id, true);
-    }
-    updateSelectionBar();
-  });
+  $("select-all").addEventListener("click", toggleSelectAll);
   $("albums-new").addEventListener("click", () => openNewMenu());
   $("shared-new").addEventListener("click", () => createSharedAlbum());
 
   $("viewer-close").addEventListener("click", () => {
-    if (!$("trimmer").hidden) {
-      exitTrim();
-      showItem(viewer.index);
-    } else closeViewer();
+    if ($("trimmer").hidden) dismissViewer();
+    else exitTrim();
   });
   $("viewer-menu").addEventListener("click", openViewerMenu);
   $("viewer-prev").addEventListener("click", () => viewerStep(-1));
@@ -3648,7 +3630,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   for (const tab of document.querySelectorAll(".tab")) {
-    tab.addEventListener("click", () => go(tabViews[tab.dataset.tab]));
+    tab.addEventListener("click", () => {
+      // Tapping the open tab goes back to its top, like Photos.
+      if (parseHash().name === tab.dataset.tab && window.scrollY > 0) window.scrollTo({ top: 0, behavior: "smooth" });
+      else go(tab.dataset.tab);
+    });
   }
   window.addEventListener("hashchange", route);
   window.addEventListener("online", () => ($("offline").hidden = true));
@@ -3683,9 +3669,8 @@ function renderLockedAlbum() {
   if (!sensitiveRoute(currentRoute)) return;
   const collection = collectionView.collection;
   collection.reset();
-  collection.done = true;
   collectionHeader({ title: smartAlbums[currentRoute.arg].title, select: false });
-  $("collection-folders").replaceChildren(el("button", { class: "primary", onclick: () => libraryPasswordSheet(false) }, "🔒 Mở khoá album"));
+  $("collection-folders").replaceChildren(el("button", { class: "primary", onclick: () => libraryPasswordSheet(false) }, iconNode("lock"), "Mở khoá album"));
 }
 
 function relockLibrary(force = false) {

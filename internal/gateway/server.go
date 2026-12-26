@@ -673,6 +673,8 @@ func authenticateLibrary(tokens *auth.AccessTokenManager, accounts account.Repos
 			kind, assetID = auth.ViewOriginal, strings.TrimSuffix(path, "/clip")
 		case strings.HasSuffix(path, "/thumbnail"):
 			kind, assetID = auth.ViewThumbnail, strings.TrimSuffix(path, "/thumbnail")
+		case strings.HasSuffix(path, "/display"):
+			kind, assetID = auth.ViewDisplay, strings.TrimSuffix(path, "/display")
 		case strings.HasPrefix(path, "download/"):
 			kind, assetID = auth.ViewDownload, strings.TrimPrefix(path, "download/")
 		default:

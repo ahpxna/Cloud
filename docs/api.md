@@ -289,23 +289,40 @@ existing assets): EXIF/maker notes from JPEG, HEIC/HEIF/AVIF, PNG and TIFF/DNG,
 and `mvhd`/`tkhd`/Apple `mdta` keys and `udta` atoms from QuickTime/MP4. Only
 headers and metadata boxes are read, with bounded reads; the parser is fuzzed.
 `PHOTO_TIMEZONE` (IANA name, default the container's zone) interprets capture
-times written without an offset. JPEG and PNG previews are rendered on the
-server; HEIC and video previews still come from the owner's browser.
+times written without an offset. When extraction or preview rendering improves,
+`MetadataVersion` goes up and existing assets are read again in the background.
 
-## Thumbnails
+## Previews
 
-iPhone originals are mostly HEIC, which the server cannot decode in pure Go,
-so the owner's browser renders a preview (Safari decodes HEIC and video
-frames) and uploads it once with `PUT /v1/assets/{id}/thumbnail`
-(`Content-Type: image/jpeg`, access token, at most 512 KiB and 640×640). The
-server decodes and re-encodes it, dropping any metadata, and stores it under
-`thumbnails/<owner>/` on the media volume. `GET /v1/assets?tickets=1` then adds
-a `thumbnail_url`. Visible assets use hourly tickets and `private, max-age=3600`
-even when the library lock is enabled. Hidden or binned assets use fresh tickets
-and `private, no-store`; every request still checks the current library lock.
-Thumbnail and original tickets are separate kinds: neither opens the other.
-Thumbnails are derived data, outside the signed integrity manifest, and can be
-deleted and regenerated at any time.
+Originals are never changed. Next to them the gateway keeps two derived JPEGs
+per photo on the media volume, both without metadata but with the colour
+profile:
+
+| Rendition | Folder | Size | Used for |
+|---|---|---|---|
+| `thumbnail` | `thumbnails/<owner>/` | longer side at most 400 px | grid |
+| `display` | `displays/<owner>/` | at most 4 megapixels | full-screen viewer |
+
+JPEG, PNG and HEIC photos are rendered on the server after the commit, HEIC with
+the pure-Go decoder `github.com/gen2brain/h265` (MIT). For formats it cannot
+decode, such as video and HDR HEIC, the owner's browser renders a thumbnail and uploads it
+once with `PUT /v1/assets/{id}/thumbnail` (`Content-Type: image/jpeg`, access
+token, at most 512 KiB and 640×640); the server decodes and re-encodes it. Such
+assets have no `display` rendition.
+
+`GET /v1/assets?tickets=1` adds `thumbnail_url` and `display_url` when the file
+exists; they open `GET /v1/assets/{id}/thumbnail` and `/display`. Visible assets
+use hourly tickets and `private, max-age=3600` even when the library lock is
+enabled. Hidden or binned assets use fresh tickets and `private, no-store`;
+every request still checks the current library lock. Thumbnail, display and
+original tickets are separate kinds: none opens another.
+
+Previews are derived data, outside the signed integrity manifest. A deleted
+thumbnail is made again by its owner's browser the next time the photo is on
+screen. A deleted display rendition is made again only once the photo is queued:
+run `UPDATE assets SET metadata_version = 1 WHERE deleted_at IS NULL AND
+metadata_version > 1` as the database owner. The gateway starts within a minute
+and works through the library in the background, new uploads first.
 
 ## Upload progress
 

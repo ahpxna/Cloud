@@ -193,6 +193,9 @@ services:
     ports:
       - "127.0.0.1:${UPLOAD_GATEWAY_DEV_PORT:-8081}:8080"
     networks: [database, ingress]
+    # Rendering the largest photos takes up to 850 MB. A damaged file that
+    # needs more restarts the gateway instead of starving the whole host.
+    mem_limit: 2g
     volumes:
       # Staging, quarantine, and originals intentionally share one mount. This
       # is required for no-replace atomic commit semantics.

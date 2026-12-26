@@ -93,17 +93,34 @@ func TestEmbeddedAppIsCompleteAndConsistent(t *testing.T) {
 		}
 		return string(contents)
 	}
-	minimums := map[string]int{"index.html": 2000, "app.js": 20000, "app.css": 2000, "manifest.webmanifest": 100}
+	minimums := map[string]int{"index.html": 2000, "app.js": 20000, "viewer.js": 10000, "icons.js": 2000, "app.css": 2000, "manifest.webmanifest": 100}
 	for name, minimum := range minimums {
 		if size := len(read(name)); size < minimum {
 			t.Fatalf("%s is %d bytes; an empty or truncated file would ship a blank app", name, size)
 		}
 	}
-	script := read("app.js")
 	page := read("index.html")
-	for _, match := range regexp.MustCompile(`\$\("([A-Za-z0-9-]+)"\)`).FindAllStringSubmatch(script, -1) {
-		if !strings.Contains(page, `id="`+match[1]+`"`) {
-			t.Errorf("app.js uses #%s but index.html has no such element", match[1])
+	icons := read("icons.js")
+	uses := func(name, text, pattern string, defined func(string) bool) {
+		for _, match := range regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1) {
+			if !defined(match[1]) {
+				t.Errorf("%s uses %q, which does not exist", name, match[1])
+			}
 		}
+	}
+	isElement := func(id string) bool { return strings.Contains(page, `id="`+id+`"`) }
+	isIcon := func(icon string) bool {
+		return regexp.MustCompile(`(?m)^\s*"?` + regexp.QuoteMeta(icon) + `"?:`).MatchString(icons)
+	}
+	uses("index.html", page, `data-icon="([a-z-]+)"`, isIcon)
+	for _, name := range []string{"app.js", "viewer.js"} {
+		if !strings.Contains(page, `src="`+name+`"`) && !strings.Contains(page, `src="/app/`+name+`"`) {
+			t.Errorf("index.html does not load %s", name)
+		}
+		script := read(name)
+		uses(name, script, `\$\("([A-Za-z0-9-]+)"\)`, isElement)
+		uses(name, script, `setIcon\("([A-Za-z0-9-]+)"`, isElement)
+		uses(name, script, `(?:iconNode|actionButton)\("([a-z-]+)"`, isIcon)
+		uses(name, script, `icon: "([a-z-]+)"`, isIcon)
 	}
 }

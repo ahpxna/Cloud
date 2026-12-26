@@ -323,12 +323,15 @@ func TestLibraryCurationTimelineAndRecentlyDeleted(t *testing.T) {
 	}
 	original := filepath.Join(f.mediaRoot, filepath.FromSlash(beachItem.StorageKey))
 	thumbnail := filepath.Join(f.mediaRoot, "thumbnails", mom, beach+".jpg")
-	_ = os.MkdirAll(filepath.Dir(thumbnail), 0o700)
-	_ = os.WriteFile(thumbnail, []byte("preview"), 0o600)
+	display := filepath.Join(f.mediaRoot, "displays", mom, beach+".jpg")
+	for _, preview := range []string{thumbnail, display} {
+		_ = os.MkdirAll(filepath.Dir(preview), 0o700)
+		_ = os.WriteFile(preview, []byte("preview"), 0o600)
+	}
 	if purged := f.json(mom, http.MethodPost, "/v1/assets/trash/empty", map[string]any{}, http.StatusOK)["changed"]; purged != float64(1) {
 		t.Fatalf("purged = %v", purged)
 	}
-	for _, path := range []string{original, thumbnail} {
+	for _, path := range []string{original, thumbnail, display} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s still exists: %v", path, err)
 		}
@@ -766,12 +769,14 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 	album := call("POST", "/v1/albums", map[string]any{"name": "Synthetic lock album", "asset_ids": ids}, 201)["id"].(string)
 	note := call("POST", "/v1/albums/"+album+"/comments", map[string]any{"asset_id": photo, "body": "Synthetic comment"}, 201)["id"].(string)
 	for _, id := range ids {
-		path := filepath.Join(f.mediaRoot, "thumbnails", owner)
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(path, id+".jpg"), preview.Bytes(), 0600); err != nil {
-			t.Fatal(err)
+		for _, folder := range []string{"thumbnails", "displays"} {
+			path := filepath.Join(f.mediaRoot, folder, owner)
+			if err := os.MkdirAll(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, id+".jpg"), preview.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	// Prepare tickets/download sets before locking; they must not bypass a later lock.
@@ -783,7 +788,7 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 	reads := []route{{"GET", "/v1/assets?view=hidden", nil, 200}, {"GET", "/v1/assets?view=trash", nil, 200}}
 	for _, id := range ids {
 		detail := call("GET", "/v1/assets/"+id+"?tickets=1", nil, 200)
-		for _, suffix := range []string{"", "/original", "/thumbnail"} {
+		for _, suffix := range []string{"", "/original", "/thumbnail", "/display"} {
 			reads = append(reads, route{"GET", "/v1/assets/" + id + suffix, nil, 200})
 			if suffix != "" {
 				reads = append(reads, route{"HEAD", "/v1/assets/" + id + suffix, nil, 200})
@@ -791,7 +796,7 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 		}
 		reads = append(reads, route{"GET", "/v1/assets?ids=" + id, nil, 200})
 		reads = append(reads, route{"PUT", "/v1/assets/" + id + "/thumbnail", preview.Bytes(), 204})
-		reads = append(reads, route{"GET", detail["view_url"].(string), nil, 200}, route{"GET", detail["thumbnail_url"].(string), nil, 200})
+		reads = append(reads, route{"GET", detail["view_url"].(string), nil, 200}, route{"GET", detail["thumbnail_url"].(string), nil, 200}, route{"GET", detail["display_url"].(string), nil, 200})
 		if id != photo {
 			reads = append(reads, route{"GET", "/v1/assets/" + id + "/clip?start=0&end=1", nil, 200}, route{"GET", strings.Replace(detail["view_url"].(string), "/original?", "/clip?", 1) + "&start=0&end=1", nil, 200})
 		}

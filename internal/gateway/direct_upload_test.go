@@ -312,6 +312,8 @@ func TestThumbnailAndOriginalTicketsAreNotInterchangeable(t *testing.T) {
 		{viewURL, http.StatusOK},
 		{"/v1/assets/" + assetID + "/original" + thumbnailTicket, http.StatusUnauthorized},
 		{"/v1/assets/" + assetID + "/thumbnail" + originalTicket, http.StatusUnauthorized},
+		{"/v1/assets/" + assetID + "/display" + thumbnailTicket, http.StatusUnauthorized},
+		{"/v1/assets/" + assetID + "/display" + originalTicket, http.StatusUnauthorized},
 	} {
 		response := fixture.request(http.MethodGet, testCase.path, "", nil, nil)
 		response.Body.Close()

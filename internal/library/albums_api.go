@@ -49,8 +49,8 @@ func (api *API) albumResponse(principal auth.Principal, album Album, now time.Ti
 		CanAdd: album.IsOwner || album.MembersCanAdd, SortOrder: album.SortOrder, Count: album.Count,
 		UpdatedAt: album.UpdatedAt, LatestAddedAt: album.LatestAddedAt, CoverAssetID: album.CoverAssetID,
 	}
-	if album.CoverAssetID != "" && api.viewTickets != nil && api.hasThumbnail(album.CoverOwnerID, album.CoverAssetID) {
-		response.CoverURL, _ = api.thumbnailURL(principal, album.CoverAssetID, now, false)
+	if album.CoverAssetID != "" && api.viewTickets != nil {
+		response.CoverURL, _ = api.previewURL(principal, thumbnailPreview, album.CoverOwnerID, album.CoverAssetID, now, false)
 	}
 	for _, member := range album.Members {
 		response.Members = append(response.Members, personResponse{ID: member.ID, DisplayName: member.DisplayName, Email: member.Email, Me: member.IsMe})
@@ -372,8 +372,9 @@ func (api *API) servePlaces(w http.ResponseWriter, r *http.Request, principal au
 				"cell": place.Cell, "name": place.Name, "latitude": place.Latitude, "longitude": place.Longitude,
 				"count": place.Count, "latest_taken_at": place.LatestTaken,
 			}
-			if api.viewTickets != nil && api.hasThumbnail(principal.UserID, place.CoverAssetID) {
-				if link, err := api.thumbnailURL(principal, place.CoverAssetID, now, false); err == nil {
+			if api.viewTickets != nil {
+				link, err := api.previewURL(principal, thumbnailPreview, principal.UserID, place.CoverAssetID, now, false)
+				if err == nil && link != "" {
 					entry["cover_url"] = link
 				}
 			}
@@ -455,7 +456,7 @@ func (api *API) activity(w http.ResponseWriter, r *http.Request, principal auth.
 		var thumbnails []string
 		if api.viewTickets != nil {
 			for _, id := range entry.AssetIDs {
-				if link, err := api.thumbnailURL(principal, id, now, false); err == nil {
+				if link, err := api.previewLink(principal, thumbnailPreview, id, now, false); err == nil {
 					thumbnails = append(thumbnails, link)
 				}
 			}

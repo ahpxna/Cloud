@@ -51,9 +51,18 @@ Finish the purge within 30 days of the request:
    through the app or a supervised copy, then confirm receipt.
 2. Take and verify a backup (`make backup`) so the purge itself is recoverable
    if it was requested by mistake during the 30-day window.
-3. Remove the account's originals from `originals/<user-id>/` on the media
-   volume after the export is confirmed, then run `make integrity-cycle` so the
-   next signed manifest no longer lists them.
+3. After the export is confirmed, mark the person's photos as deleted. Without
+   this the integrity cycle reports every removed original as missing and signs
+   no manifest, for the whole family:
+
+   ```bash
+   docker compose exec -T postgres psql -U photo_cloud -d photo_cloud -c "UPDATE assets SET trashed_at = COALESCE(trashed_at, now()), deleted_at = now() WHERE owner_id = '<user-id>' AND deleted_at IS NULL"
+   ```
+
+   Then remove `originals/<user-id>/` on the media volume, and the pictures made
+   from them in `displays/<user-id>/` and `thumbnails/<user-id>/`. Last, run
+   `make integrity-cycle` so the next signed manifest no longer lists the
+   originals.
 4. Note the date the oldest backup containing the account ages out of the
    restic retention policy (`backup-restore.md`). The account is fully erased
    from backups only after that date; tell the person this date.

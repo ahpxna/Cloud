@@ -705,14 +705,34 @@ func (p *Processor) Purge(ctx context.Context, store PurgeStore, ownerID, assetI
 	if err := store.PurgeAsset(ctx, candidate, trashedBefore, actor, moveBytes, restoreBytes); err != nil {
 		return err
 	}
+	// The original goes last: SweepPurging finds unfinished purges by it.
+	if err := p.removePreviews(candidate.ID); err != nil {
+		return err
+	}
 	if err := os.Remove(holding); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("delete purged original: %w", err)
 	}
-	thumbnail := filepath.Join(p.mediaRoot, "thumbnails", candidate.OwnerID, candidate.ID+".jpg")
-	if err := os.Remove(thumbnail); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("delete purged thumbnail: %w", err)
-	}
 	_ = syncDirectory(filepath.Dir(holding))
+	return nil
+}
+
+// removePreviews deletes the pictures rendered from an asset, whoever owned it.
+func (p *Processor) removePreviews(assetID string) error {
+	for _, folder := range []string{"thumbnails", "displays"} {
+		owners, err := os.ReadDir(filepath.Join(p.mediaRoot, folder))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("find purged previews: %w", err)
+		}
+		for _, owner := range owners {
+			if !owner.IsDir() {
+				continue
+			}
+			err := os.Remove(filepath.Join(p.mediaRoot, folder, owner.Name(), assetID+".jpg"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("delete purged preview: %w", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -773,6 +793,11 @@ func (p *Processor) SweepPurging(ctx context.Context, store PurgeStore) error {
 				continue
 			}
 			if err != nil {
+				return err
+			}
+		}
+		if !live {
+			if err := p.removePreviews(entry.Name()); err != nil {
 				return err
 			}
 		}

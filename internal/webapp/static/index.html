@@ -13,6 +13,8 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="icon" href="icon-192.png">
   <link rel="stylesheet" href="app.css">
+  <script src="icons.js" defer></script>
+  <script src="viewer.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -55,8 +57,8 @@
           <p id="library-count" class="muted small"></p>
         </div>
         <div class="head-actions">
-          <button id="library-search-toggle" class="icon-button" aria-label="Tìm kiếm">⌕</button>
-          <button id="library-sort" class="icon-button" aria-label="Sắp xếp và lọc">⇅</button>
+          <button id="library-search-toggle" class="icon-button" aria-label="Tìm kiếm" data-icon="search"></button>
+          <button id="library-sort" class="icon-button" aria-label="Sắp xếp và lọc" data-icon="filter"></button>
           <button id="library-select" class="pill">Chọn</button>
         </div>
       </div>
@@ -73,11 +75,11 @@
     <!-- ======================================== album / folder / smart view -->
     <section id="view-collection" class="view" hidden>
       <div class="view-head">
-        <button id="collection-back" class="back">‹ Album</button>
+        <button id="collection-back" class="back" data-icon="back"><span id="collection-back-label">Album</span></button>
         <div class="head-actions">
-          <button id="collection-add" class="icon-button" aria-label="Thêm ảnh" hidden>＋</button>
+          <button id="collection-add" class="icon-button" aria-label="Thêm ảnh" data-icon="plus" hidden></button>
           <button id="collection-select" class="pill" hidden>Chọn</button>
-          <button id="collection-menu" class="icon-button" aria-label="Tuỳ chọn" hidden>⋯</button>
+          <button id="collection-menu" class="icon-button" aria-label="Tuỳ chọn" data-icon="more" hidden></button>
         </div>
       </div>
       <h1 id="collection-title" class="collection-title"></h1>
@@ -95,7 +97,7 @@
       <div class="view-head">
         <div class="head-text"><h1>Album</h1></div>
         <div class="head-actions">
-          <button id="albums-new" class="icon-button" aria-label="Tạo album hoặc thư mục">＋</button>
+          <button id="albums-new" class="icon-button" aria-label="Tạo album hoặc thư mục" data-icon="plus"></button>
         </div>
       </div>
       <h2 class="section-title">Album của tôi</h2>
@@ -120,13 +122,13 @@
       <div class="view-head">
         <div class="head-text"><h1>Chia sẻ</h1></div>
         <div class="head-actions">
-          <button id="shared-new" class="icon-button" aria-label="Album chia sẻ mới">＋</button>
+          <button id="shared-new" class="icon-button" aria-label="Album chia sẻ mới" data-icon="plus"></button>
         </div>
       </div>
       <p class="muted small">Album chia sẻ cho người trong nhà cùng xem, thả tim, bình luận và thêm ảnh của mình.</p>
       <h2 class="section-title">Album chia sẻ</h2>
       <div id="shared-albums" class="album-grid"></div>
-      <p id="shared-empty" class="empty" hidden>Chưa có album chia sẻ nào. Bấm ＋ để tạo và mời người trong nhà.</p>
+      <p id="shared-empty" class="empty" hidden>Chưa có album chia sẻ nào. Bấm + để tạo và mời người trong nhà.</p>
       <h2 class="section-title">Hoạt động</h2>
       <ul id="shared-activity" class="activity"></ul>
       <p id="shared-error" class="error" role="alert"></p>
@@ -166,7 +168,7 @@
       </div>
       <div class="card">
         <h2>Khoá album riêng tư</h2>
-        <label><input id="library-lock-toggle" type="checkbox"> Khoá album Đã ẩn và Đã xoá gần đây</label>
+        <label class="switch-row"><span>Khoá album Đã ẩn và Đã xoá gần đây</span><input id="library-lock-toggle" type="checkbox" role="switch"></label>
         <p class="muted small">Mở bằng mật khẩu tài khoản. Trên iPhone, bạn có thể dùng Mật khẩu đã lưu với Face ID. Album tự khoá khi rời đi, chuyển ứng dụng hoặc sau 10 phút.</p>
         <p id="library-lock-error" class="error" role="alert"></p>
       </div>
@@ -288,18 +290,28 @@
   <!-- =========================================================== viewer -->
   <div id="viewer" class="viewer" hidden>
     <div class="viewer-top">
-      <button id="viewer-close" class="viewer-icon" aria-label="Đóng">✕</button>
+      <button id="viewer-close" class="viewer-icon" aria-label="Đóng" data-icon="back"></button>
       <div class="viewer-heading">
         <span id="viewer-date" class="viewer-date"></span>
         <span id="viewer-place" class="viewer-place"></span>
       </div>
-      <button id="viewer-menu" class="viewer-icon" aria-label="Tuỳ chọn">⋯</button>
+      <button id="viewer-menu" class="viewer-icon" aria-label="Tuỳ chọn" data-icon="more"></button>
     </div>
-    <div id="viewer-stage" class="viewer-stage"></div>
-    <button id="viewer-prev" class="viewer-nav prev" aria-label="Ảnh trước">‹</button>
-    <button id="viewer-next" class="viewer-nav next" aria-label="Ảnh sau">›</button>
-    <button id="viewer-live" class="live-badge" hidden>◎ LIVE</button>
-    <p id="viewer-caption" class="viewer-caption" hidden></p>
+    <div id="viewer-stage" class="viewer-stage"><div id="viewer-track" class="viewer-track"></div></div>
+    <button id="viewer-prev" class="viewer-icon viewer-nav prev" aria-label="Ảnh trước" data-icon="back"></button>
+    <button id="viewer-next" class="viewer-icon viewer-nav next" aria-label="Ảnh sau" data-icon="forward"></button>
+    <button id="viewer-live" class="live-badge" data-icon="live" hidden>LIVE</button>
+    <div class="viewer-bottom">
+      <p id="viewer-caption" class="viewer-caption" hidden></p>
+      <div id="viewer-video" class="video-bar" hidden>
+        <button id="video-play" aria-label="Phát" data-icon="play"></button>
+        <span id="video-time">0:00</span>
+        <input id="video-seek" type="range" min="0" max="1000" value="0" aria-label="Vị trí trong video">
+        <span id="video-length">0:00</span>
+        <button id="video-mute" aria-label="Tắt tiếng" data-icon="sound"></button>
+      </div>
+      <div id="viewer-actions" class="viewer-actions"></div>
+    </div>
 
     <div id="trimmer" class="trimmer" hidden>
       <div class="trim-times">
@@ -312,20 +324,18 @@
         <div id="trim-shade-left" class="trim-shade"></div>
         <div id="trim-shade-right" class="trim-shade"></div>
         <div id="trim-window" class="trim-window">
-          <div id="trim-handle-start" class="trim-handle start" role="slider" aria-label="Điểm bắt đầu" tabindex="0">‹</div>
-          <div id="trim-handle-end" class="trim-handle end" role="slider" aria-label="Điểm kết thúc" tabindex="0">›</div>
+          <div id="trim-handle-start" class="trim-handle start" role="slider" aria-label="Điểm bắt đầu" tabindex="0" data-icon="back"></div>
+          <div id="trim-handle-end" class="trim-handle end" role="slider" aria-label="Điểm kết thúc" tabindex="0" data-icon="forward"></div>
         </div>
         <div id="trim-playhead" class="trim-playhead"></div>
       </div>
       <div class="trim-buttons">
         <button id="trim-cancel" class="viewer-text">Huỷ</button>
-        <button id="trim-play" class="viewer-round" aria-label="Phát đoạn đã chọn">▶</button>
+        <button id="trim-play" class="viewer-round" aria-label="Phát đoạn đã chọn" data-icon="play"></button>
         <button id="trim-save" class="viewer-text strong">Lưu đoạn</button>
       </div>
       <p id="trim-status" class="trim-status" role="status"></p>
     </div>
-
-    <div id="viewer-actions" class="viewer-actions"></div>
   </div>
 
   <!-- ============================================================ sheet -->
@@ -333,7 +343,7 @@
     <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
       <div class="sheet-head">
         <h2 id="sheet-title"></h2>
-        <button id="sheet-close" class="sheet-close" aria-label="Đóng">✕</button>
+        <button id="sheet-close" class="sheet-close" aria-label="Đóng" data-icon="close"></button>
       </div>
       <div id="sheet-body" class="sheet-body"></div>
     </div>
@@ -342,11 +352,11 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <nav id="tabs" class="tabs" hidden>
-    <button data-tab="library" class="tab"><span class="tab-icon">▦</span><span>Thư viện</span></button>
-    <button data-tab="albums" class="tab"><span class="tab-icon">❏</span><span>Album</span></button>
-    <button data-tab="shared" class="tab"><span class="tab-icon">♡</span><span>Chia sẻ</span><span id="shared-badge" class="tab-badge" hidden></span></button>
-    <button data-tab="uploads" class="tab"><span class="tab-icon">⇪</span><span>Tải lên</span></button>
-    <button data-tab="settings" class="tab"><span class="tab-icon">⚙︎</span><span>Cài đặt</span></button>
+    <button data-tab="library" class="tab" data-icon="photo"><span>Thư viện</span></button>
+    <button data-tab="albums" class="tab" data-icon="album"><span>Album</span></button>
+    <button data-tab="shared" class="tab" data-icon="people"><span>Chia sẻ</span><span id="shared-badge" class="tab-badge" hidden></span></button>
+    <button data-tab="uploads" class="tab" data-icon="upload"><span>Tải lên</span></button>
+    <button data-tab="settings" class="tab" data-icon="gear"><span>Cài đặt</span></button>
   </nav>
 </body>
 </html>

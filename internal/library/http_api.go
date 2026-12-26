@@ -191,10 +191,17 @@ func (api *API) serveAssets(w http.ResponseWriter, r *http.Request, principal au
 			return
 		}
 		api.clip(w, r, principal, assetID)
+	case "display":
+		if method != http.MethodGet && method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeProblem(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
+		api.servePreview(w, r, principal, assetID, displayPreview)
 	case "thumbnail":
 		switch method {
 		case http.MethodGet, http.MethodHead:
-			api.serveThumbnail(w, r, principal, assetID)
+			api.servePreview(w, r, principal, assetID, thumbnailPreview)
 		case http.MethodPut:
 			api.storeThumbnail(w, r, principal, assetID)
 		default:
@@ -254,6 +261,7 @@ type itemResponse struct {
 	OriginalURL      string             `json:"original_url"`
 	ViewURL          string             `json:"view_url,omitempty"`
 	ThumbnailURL     string             `json:"thumbnail_url,omitempty"`
+	DisplayURL       string             `json:"display_url,omitempty"`
 }
 
 type albumRef struct {
@@ -302,10 +310,12 @@ func (api *API) itemResponse(principal auth.Principal, item Item, withTickets bo
 			}
 			response.LiveVideo.ViewURL = response.LiveVideo.OriginalURL + "?ticket=" + url.QueryEscape(ticket)
 		}
-		if api.hasThumbnail(item.OwnerID, item.ID) {
-			if response.ThumbnailURL, err = api.thumbnailURL(principal, item.ID, now, item.Hidden || item.TrashedAt != nil); err != nil {
-				return itemResponse{}, err
-			}
+		protected := item.Hidden || item.TrashedAt != nil
+		if response.ThumbnailURL, err = api.previewURL(principal, thumbnailPreview, item.OwnerID, item.ID, now, protected); err != nil {
+			return itemResponse{}, err
+		}
+		if response.DisplayURL, err = api.previewURL(principal, displayPreview, item.OwnerID, item.ID, now, protected); err != nil {
+			return itemResponse{}, err
 		}
 	}
 	return response, nil
@@ -561,10 +571,9 @@ func (api *API) summary(w http.ResponseWriter, r *http.Request, principal auth.P
 	coverURLs := map[string]string{}
 	if api.viewTickets != nil {
 		for name, id := range covers {
-			if api.hasThumbnail(principal.UserID, id) {
-				if link, err := api.thumbnailURL(principal, id, now, name == "hidden" || name == "trash"); err == nil {
-					coverURLs[name] = link
-				}
+			link, err := api.previewURL(principal, thumbnailPreview, principal.UserID, id, now, name == "hidden" || name == "trash")
+			if err == nil && link != "" {
+				coverURLs[name] = link
 			}
 		}
 	}

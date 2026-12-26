@@ -145,7 +145,8 @@ and return a retryable response.
 The WAN remains the likely bottleneck. Upload traffic into the home uses the
 minimum of the phone's uplink, the home's downlink, tunnel capacity, and disk
 write rate. Remote viewing uses the home's uplink; clients should browse cached
-thumbnails and request originals only on demand.
+thumbnails, open the 4-megapixel display rendition, and request originals only
+for zooming, video and downloads.
 
 ## Deployment evolution
 

@@ -176,6 +176,7 @@ func (m *AccessTokenManager) VerifyUpload(raw string) (Principal, error) {
 const (
 	ViewOriginal      = "original"
 	ViewThumbnail     = "thumbnail"
+	ViewDisplay       = "display"
 	ViewUploadPreview = "upload_preview"
 	ViewDownload      = "download"
 )
@@ -192,12 +193,12 @@ func (m *AccessTokenManager) IssueView(principal Principal, assetID, kind string
 	if principal.UserID == "" || principal.SessionID == "" || assetID == "" {
 		return "", errors.New("user, session, and asset IDs are required")
 	}
-	// Original tickets are short-lived. Thumbnail tickets may live a few hours
+	// Original tickets are short-lived. Preview tickets may live a few hours
 	// so they can be issued per hour and cached by the browser.
 	maxTTL := 30 * time.Minute
 	switch kind {
 	case ViewOriginal, ViewUploadPreview, ViewDownload:
-	case ViewThumbnail:
+	case ViewThumbnail, ViewDisplay:
 		maxTTL = 3 * time.Hour
 	default:
 		return "", errors.New("unknown view-ticket kind")
