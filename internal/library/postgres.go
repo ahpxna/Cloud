@@ -1275,11 +1275,11 @@ func (s *PostgresStore) SetDisplayName(ctx context.Context, userID, name string)
 
 // ---------------------------------------------------------------- metadata
 
-func (s *PostgresStore) PendingMetadata(ctx context.Context, version int, limit int) ([]PendingMetadata, error) {
+func (s *PostgresStore) PendingMetadata(ctx context.Context, version int, drives []string, limit int) ([]PendingMetadata, error) {
 	rows, err := s.pool.Query(ctx, `
         SELECT id::text, owner_id::text, storage_key, media_type FROM assets
-        WHERE deleted_at IS NULL AND metadata_version < $1
-        ORDER BY metadata_version, created_at, id LIMIT $2`, version, limit)
+        WHERE deleted_at IS NULL AND metadata_version < $1 AND volume = ANY($2)
+        ORDER BY metadata_version, created_at, id LIMIT $3`, version, drives, limit)
 	if err != nil {
 		return nil, err
 	}

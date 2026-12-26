@@ -25,7 +25,10 @@ func (s liveSweepStore) AssetStorage(context.Context, string) (string, bool, boo
 
 func TestSweepPreservesLiveOriginalOnStatError(t *testing.T) {
 	root := t.TempDir()
-	p := &Processor{mediaRoot: root}
+	p, err := NewProcessor(NewMemoryRepository(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	holding := filepath.Join(root, ".purging", "live-asset")
 	if err := os.MkdirAll(filepath.Dir(holding), 0o700); err != nil {
 		t.Fatal(err)
@@ -34,10 +37,13 @@ func TestSweepPreservesLiveOriginalOnStatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A damaged parent path makes Stat fail with ENOTDIR, not ENOENT.
+	if err := os.RemoveAll(filepath.Join(root, "originals")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "originals"), []byte("blocked"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := p.SweepPurging(context.Background(), liveSweepStore{key: "originals/photo"})
+	err = p.SweepPurging(context.Background(), liveSweepStore{key: "originals/photo"})
 	if data, readErr := os.ReadFile(holding); readErr != nil || string(data) != "only surviving original" {
 		t.Fatalf("live original lost during recovery: data=%q err=%v (sweep=%v)", data, readErr, err)
 	}

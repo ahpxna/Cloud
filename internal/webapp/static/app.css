@@ -69,7 +69,7 @@ main {
 }
 
 .view { padding: 0 0 16px; }
-#view-login, #view-uploads, #view-settings, #view-albums, #view-shared { padding-left: 16px; padding-right: 16px; }
+#view-login, #view-uploads, #view-settings, #view-admin, #view-albums, #view-shared { padding-left: 16px; padding-right: 16px; }
 #view-collection .collection-title, #view-collection > p, #view-collection > .banner,
 #view-collection > .album-grid { margin-left: 16px; margin-right: 16px; }
 #view-library > .search-bar, #view-library > .filter-note, #view-library > .empty, #view-library > .error { margin-left: 16px; margin-right: 16px; }
@@ -129,7 +129,7 @@ main {
   -webkit-mask-image: linear-gradient(#000 calc(100% - 16px), transparent);
   mask-image: linear-gradient(#000 calc(100% - 16px), transparent);
 }
-#view-uploads .view-head, #view-settings .view-head, #view-albums .view-head, #view-shared .view-head {
+#view-uploads .view-head, #view-settings .view-head, #view-admin .view-head, #view-albums .view-head, #view-shared .view-head {
   margin-left: -16px;
   margin-right: -16px;
 }
@@ -997,4 +997,82 @@ progress::-moz-progress-bar { background: var(--primary); }
 @media (display-mode: standalone) { .browser-only { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* -------------------------------------------------------- admin panel */
+
+.admin-entry { margin: 12px 0 0; border-radius: var(--radius); background: var(--card); min-height: 64px; }
+.admin-block { display: block; }
+.admin-nav { display: none; }
+.admin-home .admin-nav { display: block; }
+.admin-home { display: flex; flex-direction: column; }
+.admin-home .admin-nav { order: 1; }
+.admin-home .admin-nav li:first-child { display: none; }
+.admin-home .admin-nav li:nth-child(2) { background: none; }
+.admin-nav .row-button { min-height: 60px; }
+.admin-page > :first-child { margin-top: 12px; }
+.admin-page > .primary { margin: 0 0 12px; }
+.admin-card > p { margin: 0 0 10px; }
+.admin-card .small, .admin-page > .small { line-height: 1.35; }
+.admin-ok { color: var(--ok); }
+.admin-warn { color: var(--warn); }
+.admin-bad { color: var(--danger); }
+
+.admin-facts, .admin-rows, .admin-statuses, .admin-list { list-style: none; margin: 0; padding: 0; }
+.admin-facts li { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; font-size: 16px; }
+.admin-facts li > :last-child { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.admin-facts li > :first-child { flex-shrink: 1; min-width: 40%; }
+.admin-statuses li + li, .admin-rows li + li, .admin-list li + li { border-top: 0.5px solid var(--border); }
+.admin-status { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; }
+.admin-status:first-child { padding-top: 0; }
+.admin-status:last-child { padding-bottom: 0; }
+.admin-status > div { flex: 1; min-width: 0; }
+.admin-status .text-button { min-height: 44px; margin: -8px -4px -8px 0; }
+.admin-dot { width: 12px; height: 12px; margin-top: 6px; border-radius: 50%; flex-shrink: 0; }
+.admin-dot-ok { background: var(--ok); }
+.admin-dot-warn { background: var(--warn); border-radius: 3px; }
+.admin-dot-bad { background: var(--danger); border-radius: 0; transform: rotate(45deg); }
+
+.admin-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 16px; }
+.admin-tile { padding: 14px 16px; border-radius: var(--radius); background: var(--card); }
+.admin-tile strong { display: block; font-size: 24px; line-height: 1.2; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
+
+.admin-row { width: 100%; min-height: 56px; padding: 8px 0; border-radius: 0; font-weight: 400; text-align: left; gap: 10px; justify-content: flex-start; }
+.admin-row > .icon-forward { width: 15px; height: 15px; color: var(--muted); opacity: 0.7; stroke-width: 2.6; }
+.admin-rows .switch-row { min-height: 56px; margin: 0; padding: 8px 0; }
+.admin-setting { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.admin-setting > .small { display: block; font-weight: 400; }
+.admin-value { max-width: 45%; color: var(--muted); text-align: right; }
+.admin-title { margin: 0 0 8px; font-size: 19px; font-weight: 700; }
+.admin-rows input.admin-time { width: auto; min-width: 110px; margin: 0; padding: 8px 12px; }
+
+.admin-bar { height: 10px; margin: 4px 0 8px; border-radius: 5px; overflow: hidden; background: var(--fill); }
+.admin-fill { display: block; height: 100%; border-radius: 5px; background: var(--primary); }
+.admin-fill-warn { background: var(--warn); }
+.admin-fill-bad { background: var(--danger); }
+.admin-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.admin-buttons:empty { display: none; }
+.admin-buttons > button { flex: 1 1 auto; width: auto; min-height: 46px; margin: 0; }
+.secondary.danger-text { color: var(--danger); }
+.admin-list li { padding: 12px 0; }
+.admin-list li:first-child { padding-top: 0; }
+.admin-list p { margin: 2px 0 0; }
+
+.admin-log-tools { display: flex; gap: 10px; }
+.admin-log-tools input { flex: 1; min-width: 0; margin: 0; }
+.admin-log-tools select { width: auto; margin: 0; }
+.admin-log { max-height: 340px; margin: 12px 0; padding: 10px 12px; overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--field); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.admin-line + .admin-line { margin-top: 6px; }
+.admin-line-warn strong { color: var(--warn); }
+.admin-line-error strong { color: var(--danger); }
+
+@media (min-width: 900px) {
+  .admin-layout, .admin-home { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .admin-nav { display: block; position: sticky; top: 76px; margin-top: 12px; }
+  .admin-home .admin-nav { order: 0; }
+  .admin-home .admin-nav li:first-child { display: block; }
+  .admin-nav .row-button[aria-current] { background: var(--fill); font-weight: 600; }
+  .admin-nav .icon-forward { display: none; }
+  .admin-tiles { grid-template-columns: repeat(4, 1fr); }
+  .admin-buttons > button { flex: 0 0 auto; }
 }

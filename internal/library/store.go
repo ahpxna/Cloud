@@ -9,7 +9,7 @@ import (
 	"family-photo-cloud/internal/upload"
 )
 
-// TrashRetention is how long Recently Deleted keeps an item.
+// TrashRetention is how long Recently Deleted keeps an item by default.
 const TrashRetention = 30 * 24 * time.Hour
 
 var (
@@ -221,8 +221,9 @@ type Store interface {
 	People(ctx context.Context, viewerID string) ([]Person, error)
 	SetDisplayName(ctx context.Context, userID, name string) error
 
-	// PendingMetadata lists assets last read by an older version, new ones first.
-	PendingMetadata(ctx context.Context, version int, limit int) ([]PendingMetadata, error)
+	// PendingMetadata lists assets on the named drives last read by an older
+	// version, new ones first.
+	PendingMetadata(ctx context.Context, version int, drives []string, limit int) ([]PendingMetadata, error)
 	SaveMetadata(ctx context.Context, assetID string, version int, meta media.Metadata) error
 	// SkipMetadata records an attempt and keeps what is known of the asset.
 	SkipMetadata(ctx context.Context, assetID string, version int) error

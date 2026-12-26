@@ -26,8 +26,7 @@ type exporter struct {
 	// gatewayReadyURL, when set, is probed on every scrape so an outage of the
 	// upload gateway itself raises an alert, not only an exporter outage.
 	gatewayReadyURL string
-	// backupStatusFile, when set, holds the Unix time of the last backup that
-	// restic wrote and checked. The host-side backup script maintains it.
+	// backupStatusFile holds the Unix time of the newest successful backup.
 	backupStatusFile string
 	httpClient       *http.Client
 }
@@ -196,6 +195,34 @@ func (e *exporter) snapshot(ctx context.Context) (string, error) {
 	}
 	fmt.Fprintf(&out, "# HELP photo_cloud_storage_available_bytes Bytes available to the unprivileged media process.\n# TYPE photo_cloud_storage_available_bytes gauge\nphoto_cloud_storage_available_bytes %d\n", free)
 
+	rows, err = e.pool.Query(ctx, `
+        SELECT name, COALESCE(last_seen_at > now() - interval '5 minutes', false), COALESCE(free_bytes, 0)
+        FROM storage_volumes WHERE state <> 'removed' ORDER BY name`)
+	if err != nil {
+		return "", err
+	}
+	var connected, driveFree strings.Builder
+	for rows.Next() {
+		var name string
+		var online bool
+		var bytes int64
+		if err := rows.Scan(&name, &online, &bytes); err != nil {
+			rows.Close()
+			return "", err
+		}
+		value := 0
+		if online {
+			value = 1
+		}
+		fmt.Fprintf(&connected, "photo_cloud_drive_connected{drive=%s} %d\n", prometheusQuote(name), value)
+		fmt.Fprintf(&driveFree, "photo_cloud_drive_available_bytes{drive=%s} %d\n", prometheusQuote(name), bytes)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	out.WriteString("# HELP photo_cloud_drive_connected Whether the gateway saw a photo drive in the last 5 minutes.\n# TYPE photo_cloud_drive_connected gauge\n" + connected.String())
+	out.WriteString("# HELP photo_cloud_drive_available_bytes Bytes free on a photo drive when it was last seen.\n# TYPE photo_cloud_drive_available_bytes gauge\n" + driveFree.String())
+
 	var oldestSeconds float64
 	if err := e.pool.QueryRow(ctx, `
         SELECT COALESCE(EXTRACT(EPOCH FROM (now() - min(updated_at))), 0)::double precision
@@ -232,7 +259,7 @@ func (e *exporter) gatewayReady(ctx context.Context) bool {
 	return response.StatusCode == http.StatusOK
 }
 
-// lastBackupSuccess reads the status file written by scripts/backup-restic.sh.
+// lastBackupSuccess reads the status file written by the backup worker.
 // A missing, unreadable or malformed file reports 0 so the staleness alert
 // fires instead of the metric silently disappearing.
 func lastBackupSuccess(path string) int64 {

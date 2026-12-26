@@ -14,6 +14,7 @@ access token expires.
 | Situation | Command | Effect |
 | --- | --- | --- |
 | New family member | `make create-user EMAIL=… [ROLE=member]` | Prompts for an initial password (minimum 12 characters). |
+| Choose who opens the [admin panel](admin-panel.md) | `make set-role EMAIL=… ROLE=admin` | `ROLE=member` closes it at once. The last admin cannot be demoted. |
 | Review accounts | `make list-users` | Email, role, state, MFA on/off and live device count. No secrets. |
 | Lost or stolen phone | `make revoke-sessions EMAIL=…` | Signs every device out. The person signs in again on remaining devices. |
 | Forgotten password | `make reset-password EMAIL=…` | Prompts for a new password and signs every device out. |
@@ -49,7 +50,7 @@ Finish the purge within 30 days of the request:
 
 1. Ask whether the person wants an export of their originals first; provide it
    through the app or a supervised copy, then confirm receipt.
-2. Take and verify a backup (`make backup`) so the purge itself is recoverable
+2. Take and verify a backup from the admin panel so the purge itself is recoverable
    if it was requested by mistake during the 30-day window.
 3. After the export is confirmed, mark the person's photos as deleted. Without
    this the integrity cycle reports every removed original as missing and signs

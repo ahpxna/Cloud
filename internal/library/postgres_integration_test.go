@@ -32,6 +32,7 @@ import (
 	"family-photo-cloud/internal/gateway"
 	"family-photo-cloud/internal/library"
 	"family-photo-cloud/internal/media"
+	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
@@ -996,15 +997,15 @@ func TestMetadataPendingAndPurgeSweep(t *testing.T) {
 	f := startFamily(t)
 	mom := f.user("mom@example.com")
 	photo := f.upload(mom, "IMG_0001.JPG", "image/jpeg", []byte("not really a JPEG"))
-	pending, err := f.store.PendingMetadata(f.ctx, library.MetadataVersion, 10)
+	pending, err := f.store.PendingMetadata(f.ctx, library.MetadataVersion, []string{storage.Main}, 10)
 	if err != nil || len(pending) != 1 || pending[0].ID != photo {
 		t.Fatalf("pending = %v %v", pending, err)
 	}
-	maintenance := &library.Maintenance{Store: f.store, MediaRoot: f.mediaRoot, Logger: testLogger()}
+	maintenance := &library.Maintenance{Store: f.store, Volumes: f.processor.Volumes(), Logger: testLogger()}
 	if done, err := maintenance.ProcessPending(f.ctx, 10); err != nil || done != 1 {
 		t.Fatalf("processed %d: %v", done, err)
 	}
-	if pending, _ := f.store.PendingMetadata(f.ctx, library.MetadataVersion, 10); len(pending) != 0 {
+	if pending, _ := f.store.PendingMetadata(f.ctx, library.MetadataVersion, []string{storage.Main}, 10); len(pending) != 0 {
 		t.Fatalf("still pending: %v", pending)
 	}
 

@@ -7,9 +7,10 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+ARG APP_VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/upload-gateway ./cmd/upload-gateway \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$APP_VERSION" -o /out/upload-gateway ./cmd/upload-gateway \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/admin ./cmd/admin \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/manifest ./cmd/manifest \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/scrub ./cmd/scrub \
@@ -17,7 +18,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/synthetic-probe ./cmd/synthetic-probe \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/audit-export ./cmd/audit-export \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/session-maintenance ./cmd/session-maintenance
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/session-maintenance ./cmd/session-maintenance \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/backup-worker ./cmd/backup-worker
+
+# restic's own release is built with a Go that has known flaws, so it is built
+# here from its source, which Go checks against the public checksum database.
+FROM ${GO_BUILD_IMAGE} AS restic
+WORKDIR /restic
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go mod download github.com/restic/restic@v0.20.0 \
+    && cp -R /go/pkg/mod/github.com/restic/restic@v0.20.0/. . \
+    && chmod -R u+w . \
+    && go get golang.org/x/net@v0.64.0 \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=0.20.0" -o /out/restic ./cmd/restic
 
 FROM ${RUNTIME_IMAGE} AS runtime-base
 # Pull security-fixed packages from the selected Alpine release before adding
@@ -66,6 +80,14 @@ ENTRYPOINT ["/usr/local/bin/migrate"]
 FROM runtime-base AS session-maintenance
 COPY --from=build /out/session-maintenance /usr/local/bin/session-maintenance
 ENTRYPOINT ["/usr/local/bin/session-maintenance"]
+
+FROM runtime-base AS backup-worker
+USER root
+RUN apk add --no-cache rclone=1.72.1-r4 postgresql18-client=18.7-r0 tzdata=2026f-r0
+COPY --from=restic /out/restic /usr/local/bin/restic
+COPY --from=build /out/backup-worker /usr/local/bin/backup-worker
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/backup-worker"]
 
 # Keep the Internet-facing gateway as Docker's default final target. CI still
 # builds and scans every privileged/offline tool target explicitly.

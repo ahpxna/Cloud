@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Read-only launch gate for the Linux media host. It does not format, mount,
-# encrypt, or alter disks. The media mount must resolve through an active
-# dm-crypt/LUKS mapping; an unrelated /etc/crypttab entry is not evidence.
+# Linux media readiness check. The main media mount must resolve through an
+# active dm-crypt/LUKS mapping. A manual check creates transient hard-link probes.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/load-env.sh
 source "$repo_root/scripts/lib/load-env.sh"
-load_dotenv "$repo_root/.env" PHOTO_MEDIA_MOUNT PHOTO_MEDIA_DEVICE_UUID \
-  PHOTO_MEDIA_MIN_FREE_GIB PHOTO_MEDIA_HOST_ROOT
+# shellcheck source=scripts/lib/host-drives.sh
+source "$repo_root/scripts/lib/host-drives.sh"
+cd "$repo_root"
 
 failures=0
 warnings=0
@@ -29,6 +29,18 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   fail "this preflight must run on the future Linux host, not $(uname -s)"
   exit 2
 fi
+if (( EUID != 0 )); then
+  fail 'Run sudo make host-preflight to check devices and service ownership.'
+  exit 2
+fi
+startup=0
+case "${1:-}" in
+  '') ;;
+  --startup) startup=1 ;;
+  *) echo 'Usage: sudo make host-preflight [PREFLIGHT_ARGS=--startup]' >&2; exit 2 ;;
+esac
+load_dotenv "$repo_root/.env" PHOTO_MEDIA_MOUNT PHOTO_MEDIA_DEVICE_UUID \
+  PHOTO_MEDIA_MIN_FREE_GIB PHOTO_MEDIA_HOST_ROOT
 
 media_mount="${PHOTO_MEDIA_MOUNT:-}"
 media_uuid="${PHOTO_MEDIA_DEVICE_UUID:-}"
@@ -44,9 +56,10 @@ if ! [[ "$minimum_free_gib" =~ ^[0-9]+$ ]]; then
   fail "PHOTO_MEDIA_MIN_FREE_GIB must be a whole number"
 fi
 
-for tool in findmnt findfs mountpoint realpath df stat lsblk cryptsetup docker; do
+for tool in findmnt findfs mountpoint realpath df stat lsblk cryptsetup docker blkid setpriv; do
   require_command "$tool"
 done
+if (( failures )); then exit 1; fi
 
 if [[ -n "$media_mount" && -d "$media_mount" ]]; then
   if ! mountpoint -q "$media_mount"; then
@@ -147,6 +160,72 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   pass "Docker Compose is available"
 else
   fail "Docker Compose plugin is not available"
+fi
+
+probe_drive_write() {
+  setpriv --reuid "$photo_uid" --regid "$photo_gid" --clear-groups --no-new-privs \
+    bash -eu -c '
+      umask 077
+      probe=$(mktemp -d -- "$1/.preflight.XXXXXX")
+      trap '\''if [[ -e "$probe/link" ]]; then unlink -- "$probe/link"; fi
+              if [[ -e "$probe/file" ]]; then unlink -- "$probe/file"; fi
+              rmdir -- "$probe"'\'' EXIT
+      printf "preflight\n" > "$probe/file"
+      ln -- "$probe/file" "$probe/link"
+      [[ "$probe/file" -ef "$probe/link" ]]
+    ' bash "$1"
+}
+
+check_drive_parent() {
+  local parent=$1 spec target fs options option missing
+  if ! drive_parent_safe "$parent" || ! drive_parent_shared "$parent"; then
+    fail "$parent must be a root-controlled shared mount. Run sudo make add-drive DRIVE_ARGS=--prepare."
+    return
+  fi
+  pass "$parent is a shared mount"
+  while read -r spec target fs options _; do
+    if ! drive_name_valid "${target##*/}" || [[ "$spec" != UUID=* ]] ||
+       ! drive_uuid_valid "${spec#UUID=}" || [[ "$fs" != ext4 && "$fs" != xfs ]]; then
+      fail "$target must be a named ext4 or XFS drive configured by UUID."
+      continue
+    fi
+    if [[ "$(drive_fstab_rows "$target")" == *$'\n'* ]]; then
+      fail "Duplicate fstab entries for $target"
+      continue
+    fi
+    missing=0
+    for option in nofail x-systemd.device-timeout=10s noatime nosuid nodev noexec; do
+      if [[ ",$options," != *",$option,"* ]]; then
+        fail "$target fstab entry is missing $option"
+        missing=1
+      fi
+    done
+    if (( missing )); then continue; fi
+    if ! mountpoint -q -- "$target"; then
+      if (( startup )) && drive_underlay_safe "$target"; then
+        warn "$target is absent; its underlying directory is protected"
+      else
+        fail "$target is not mounted"
+      fi
+    elif ! drive_mount_matches "$target" "${spec#UUID=}" "$fs"; then
+      fail "$target is mounted with the wrong UUID, filesystem or mount options"
+    elif [[ "$(stat -c '%u:%g:%a' -- "$target")" != "$photo_uid:$photo_gid:700" ]]; then
+      fail "$target must be owned by $photo_uid:$photo_gid with mode 0700"
+    elif (( startup )); then
+      pass "$target UUID, ownership and mount options checked"
+    elif probe_drive_write "$target"; then
+      pass "$target is writable by $photo_uid:$photo_gid and supports hard links"
+    else
+      fail "Write or hard-link probe failed for $target"
+    fi
+  done < <(drive_fstab_children "$parent")
+}
+
+if load_host_drives; then
+  check_drive_parent "$photo_parent"
+  check_drive_parent "$backup_parent"
+else
+  fail 'Optional drive configuration is invalid'
 fi
 
 if [[ "$failures" -gt 0 ]]; then

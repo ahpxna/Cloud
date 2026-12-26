@@ -117,10 +117,16 @@ GRANT SELECT, INSERT ON assets TO photo_cloud_gateway;
 GRANT UPDATE (
   favorite, hidden, caption, trashed_at, deleted_at,
   captured_at, width, height, duration_ms, metadata, live_photo_id, subtype,
-  latitude, longitude, metadata_version
+  latitude, longitude, metadata_version, volume
 ) ON assets TO photo_cloud_gateway;
 GRANT SELECT, INSERT ON upload_events, asset_events TO photo_cloud_gateway;
 GRANT SELECT, INSERT, UPDATE ON device_upload_keys TO photo_cloud_gateway;
+-- Photo drives, live settings and the admin panel's append-only history.
+GRANT SELECT, INSERT, UPDATE ON storage_volumes TO photo_cloud_gateway;
+GRANT SELECT, INSERT, DELETE ON storage_leftovers TO photo_cloud_gateway;
+GRANT SELECT, UPDATE ON server_settings TO photo_cloud_gateway;
+GRANT SELECT, INSERT ON admin_events TO photo_cloud_gateway;
+GRANT SELECT (version) ON schema_migrations TO photo_cloud_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON album_folders, albums, album_members, album_assets, album_likes, album_comments, place_labels TO photo_cloud_gateway;
 
 -- uuidv7() does not require sequence rights, but the append-only event tables
@@ -132,8 +138,8 @@ GRANT USAGE, SELECT ON SEQUENCE upload_events_sequence_id_seq, asset_events_sequ
 -- but never read password hashes, can revoke but never mint sessions, and
 -- cannot mutate upload/integrity/audit history.
 GRANT INSERT ON users TO photo_cloud_admin;
-GRANT SELECT (id, email, role, state, auth_epoch, created_at, deleted_at) ON users TO photo_cloud_admin;
-GRANT UPDATE (password_hash, state, auth_epoch, updated_at, deleted_at) ON users TO photo_cloud_admin;
+GRANT SELECT (id, email, display_name, role, state, quota_bytes, auth_epoch, created_at, deleted_at) ON users TO photo_cloud_admin;
+GRANT UPDATE (password_hash, role, state, quota_bytes, auth_epoch, updated_at, deleted_at) ON users TO photo_cloud_admin;
 GRANT SELECT (id, user_id, revoked_at, expires_at) ON device_sessions TO photo_cloud_admin;
 GRANT UPDATE (revoked_at, last_used_at) ON device_sessions TO photo_cloud_admin;
 GRANT SELECT (device_session_id, revoked_at) ON user_sessions TO photo_cloud_admin;
@@ -154,15 +160,23 @@ GRANT USAGE, SELECT ON SEQUENCE asset_integrity_checks_id_seq TO photo_cloud_int
 -- Metrics/export processes are deliberately read-only and see only the
 -- operational/integrity tables they query; auth secrets and session rows are
 -- not exposed to observability credentials.
-GRANT SELECT ON upload_sessions, assets, upload_events, asset_integrity_checks, signed_manifests, asset_events TO photo_cloud_readonly;
-
--- Backup is a separate one-shot credential. It can read all application data
--- for pg_dump but cannot write anything or assume a runtime role.
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO photo_cloud_backup;
-GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO photo_cloud_backup;
+GRANT SELECT ON upload_sessions, assets, upload_events, asset_integrity_checks, signed_manifests, asset_events, storage_volumes TO photo_cloud_readonly;
 
 -- Session history retention is a one-shot maintenance identity, not a gateway privilege.
 GRANT SELECT, DELETE ON user_sessions, device_sessions TO photo_cloud_session_maintenance;
+
+-- The backup worker can dump all application data and write its own state.
+GRANT SELECT ON backup_schedule, backup_worker_status, backup_destinations, backup_locations,
+  backup_repositories, backup_jobs TO photo_cloud_gateway;
+GRANT INSERT (kind, destination, requested_by) ON backup_jobs TO photo_cloud_gateway;
+GRANT UPDATE (enabled, hour, minute, keep_daily, keep_weekly, keep_monthly, upload_limit_kbps)
+  ON backup_schedule TO photo_cloud_gateway;
+GRANT UPDATE (enabled, location) ON backup_destinations TO photo_cloud_gateway;
+GRANT UPDATE (cancel_requested_at) ON backup_jobs TO photo_cloud_gateway;
+GRANT INSERT, UPDATE, DELETE ON backup_worker_status, backup_destinations, backup_locations,
+  backup_repositories, backup_jobs TO photo_cloud_backup;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO photo_cloud_backup;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO photo_cloud_backup;
 
 -- Do not silently widen privileges on future migrations. New tables are denied
 -- until this script is updated explicitly; this makes schema growth fail closed.
@@ -228,7 +242,7 @@ BEGIN
     RAISE EXCEPTION 'admin database role can read secrets or mint sessions';
   END IF;
   IF has_table_privilege('photo_cloud_backup', 'users', 'UPDATE') THEN
-    RAISE EXCEPTION 'backup database role is writable';
+    RAISE EXCEPTION 'backup database role can modify users';
   END IF;
   IF has_table_privilege('photo_cloud_session_maintenance', 'user_sessions', 'UPDATE')
      OR has_table_privilege('photo_cloud_session_maintenance', 'users', 'SELECT') THEN

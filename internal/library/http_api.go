@@ -6,19 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"family-photo-cloud/internal/auth"
+	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -46,6 +45,8 @@ type API struct {
 	lockState        auth.LibraryLockState
 	store            Store
 	mediaRoot        string
+	volumes          *storage.Set
+	trashRetention   func() time.Duration
 	writeIdleTimeout time.Duration
 	writeMaxDuration time.Duration
 	viewTickets      *auth.AccessTokenManager
@@ -71,19 +72,27 @@ func (api *API) UseStore(store Store, purger Purger) {
 	api.purger = purger
 }
 
+// UseVolumes opens originals from every photo drive.
+func (api *API) UseVolumes(volumes *storage.Set) { api.volumes = volumes }
+
+// UseTrashRetention sets how long Recently Deleted keeps an item.
+func (api *API) UseTrashRetention(retention func() time.Duration) { api.trashRetention = retention }
+
 // NewAPI serves the read-only library over an upload.AssetRepository. Call
 // UseStore to enable everything else.
 func NewAPI(repository upload.AssetRepository, mediaRoot string) (*API, error) {
 	if repository == nil {
 		return nil, errors.New("asset repository is required")
 	}
-	root, err := filepath.Abs(mediaRoot)
+	volumes, err := storage.Open(context.Background(), storage.Config{MainRoot: mediaRoot})
 	if err != nil {
-		return nil, fmt.Errorf("resolve media root: %w", err)
+		return nil, err
 	}
 	return &API{
 		store:            legacyStore{assets: repository},
-		mediaRoot:        root,
+		mediaRoot:        volumes.MainRoot(),
+		volumes:          volumes,
+		trashRetention:   func() time.Duration { return TrashRetention },
 		writeIdleTimeout: originalWriteIdleTimeout,
 		writeMaxDuration: originalWriteMaxDuration,
 		downloads:        newDownloadSets(),
@@ -287,7 +296,7 @@ func (api *API) itemResponse(principal auth.Principal, item Item, withTickets bo
 		response.OwnerName = item.OwnerName
 	}
 	if item.TrashedAt != nil {
-		purge := item.TrashedAt.Add(TrashRetention)
+		purge := item.TrashedAt.Add(api.trashRetention())
 		response.PurgeAt = &purge
 	}
 	if item.LiveVideo != nil {
@@ -577,13 +586,9 @@ func (api *API) summary(w http.ResponseWriter, r *http.Request, principal auth.P
 			}
 		}
 	}
-	var free *int64
-	if available, err := upload.AvailableBytes(api.mediaRoot)(); err == nil {
-		free = &available
-	}
 	usageResponse := map[string]any{
 		"photo_count": usage.PhotoCount, "photo_bytes": usage.PhotoBytes, "video_count": usage.VideoCount, "video_bytes": usage.VideoBytes,
-		"quota_bytes": usage.QuotaBytes, "disk_free_bytes": free,
+		"quota_bytes": usage.QuotaBytes, "disk_free_bytes": api.volumes.FreeBytes(),
 	}
 	if !api.lockState.Locked() {
 		usageResponse["trash_count"] = usage.TrashCount
@@ -596,7 +601,7 @@ func (api *API) summary(w http.ResponseWriter, r *http.Request, principal auth.P
 		"counts":               counts,
 		"covers":               coverURLs,
 		"usage":                usageResponse,
-		"trash_retention_days": int(TrashRetention / (24 * time.Hour)),
+		"trash_retention_days": int(api.trashRetention() / (24 * time.Hour)),
 		"sorts":                SortNames,
 	})
 }
@@ -625,12 +630,16 @@ func (api *API) openOriginal(w http.ResponseWriter, r *http.Request, principal a
 		api.writeStoreError(w, err, "could not load asset")
 		return Item{}, nil, false
 	}
-	path, err := api.originalPath(asset.StorageKey)
-	if err != nil {
+	file, err := api.volumes.Open(asset.StorageKey)
+	if errors.Is(err, storage.ErrInvalidKey) {
 		writeProblem(w, http.StatusInternalServerError, "asset_storage_key_invalid", "asset storage is unavailable")
 		return Item{}, nil, false
 	}
-	file, err := os.Open(path)
+	if errors.Is(err, storage.ErrDriveOffline) {
+		w.Header().Set("Retry-After", "60")
+		writeProblem(w, http.StatusServiceUnavailable, "drive_offline", "the drive that holds this item is not connected")
+		return Item{}, nil, false
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		writeProblem(w, http.StatusGone, "asset_bytes_missing", "asset bytes are missing")
 		return Item{}, nil, false
@@ -691,18 +700,6 @@ func (w *progressDeadlineWriter) Write(p []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the underlying connection.
 func (w *progressDeadlineWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
-}
-
-func (api *API) originalPath(storageKey string) (string, error) {
-	if storageKey == "" || filepath.IsAbs(storageKey) {
-		return "", errors.New("storage key must be relative")
-	}
-	candidate := filepath.Join(api.mediaRoot, filepath.FromSlash(storageKey))
-	relative, err := filepath.Rel(api.mediaRoot, candidate)
-	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", errors.New("storage key leaves media root")
-	}
-	return candidate, nil
 }
 
 // ------------------------------------------------------------------ helpers

@@ -18,23 +18,32 @@ import (
 	"time"
 
 	"family-photo-cloud/internal/account"
+	"family-photo-cloud/internal/admin"
 	"family-photo-cloud/internal/auth"
+	"family-photo-cloud/internal/backup"
 	"family-photo-cloud/internal/gateway"
 	"family-photo-cloud/internal/library"
+	"family-photo-cloud/internal/settings"
+	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// version is set when the image is built.
+var version = "dev"
+
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := run(logger); err != nil {
+	level := new(slog.LevelVar)
+	logs := new(admin.LogBuffer)
+	logger := slog.New(logs.Handler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
+	if err := run(logger, level, logs); err != nil {
 		logger.Error("upload gateway stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger, level *slog.LevelVar, logs *admin.LogBuffer) error {
 	key, err := decodeSecretEnv("ACCESS_TOKEN_HMAC_KEY_BASE64")
 	if err != nil {
 		return err
@@ -133,6 +142,63 @@ func run(logger *slog.Logger) error {
 			return fmt.Errorf("PHOTO_TIMEZONE: %w", err)
 		}
 	}
+	live, err := settings.Load(startupContext, pool, settings.Defaults(minimumFreeBytes, maxConcurrentPatches, maxPatchesPerUser), func(values settings.Values) {
+		level.Set(slog.LevelInfo)
+		if values.DebugLog {
+			level.Set(slog.LevelDebug)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	drives := storage.NewPostgresStore(pool)
+	allowSameDisk, _ := strconv.ParseBool(os.Getenv("PHOTO_VOLUMES_ALLOW_SAME_DISK"))
+	volumes, err := storage.Open(startupContext, storage.Config{
+		MainRoot:      mediaRoot,
+		VolumesRoot:   envString("PHOTO_VOLUMES_ROOT", "/srv/volumes"),
+		Store:         drives,
+		Policy:        func() storage.Policy { return live.Values().Policy() },
+		AllowSameDisk: allowSameDisk,
+	})
+	if err != nil {
+		return err
+	}
+	if err := volumes.ClearIncoming(); err != nil {
+		return fmt.Errorf("clear unfinished copies: %w", err)
+	}
+	people, err := adminPool(startupContext, databaseURL)
+	if err != nil {
+		return err
+	}
+	if people != nil {
+		defer people.Close()
+	}
+	background, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	restart := make(chan struct{}, 1)
+	var panel func(gateway.Operations) (http.Handler, error)
+	if people != nil {
+		panel = func(operations gateway.Operations) (http.Handler, error) {
+			return admin.New(admin.Config{
+				Pool:     pool,
+				People:   account.NewAdminRepository(people),
+				Volumes:  volumes,
+				Settings: live,
+				Backups:  backup.NewStore(pool),
+				Logs:     logs,
+				Logger:   logger,
+				Gateway:  operations,
+				Version:  version,
+				Context:  background,
+				Restart: func() {
+					select {
+					case restart <- struct{}{}:
+					default:
+					}
+				},
+			}), nil
+		}
+	}
 	application, err := gateway.New(gateway.Config{
 		Repository:                repository,
 		Accounts:                  account.NewPostgresRepository(pool),
@@ -157,6 +223,11 @@ func run(logger *slog.Logger) error {
 		CanonicalHost:             os.Getenv("CANONICAL_HOST"),
 		Library:                   library.NewPostgresStore(pool),
 		PhotoTimezone:             photoTimezone,
+		Volumes:                   volumes,
+		Moves:                     drives,
+		Balancing:                 func() storage.BalancerSettings { return live.Values().Balancer() },
+		Limits:                    func() gateway.Limits { return live.Values().Limits() },
+		Admin:                     panel,
 		Logger:                    logger,
 	})
 	if err != nil {
@@ -193,14 +264,20 @@ func run(logger *slog.Logger) error {
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
-	select {
-	case <-signals.Done():
+	shutdown := func() error {
 		shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancelShutdown()
 		if err := server.Shutdown(shutdownContext); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}
 		return nil
+	}
+	select {
+	case <-signals.Done():
+		return shutdown()
+	case <-restart:
+		logger.Info("restarting on request of an admin")
+		return shutdown()
 	case err := <-gatewayLease.Lost():
 		shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelShutdown()
@@ -212,6 +289,26 @@ func run(logger *slog.Logger) error {
 		}
 		return err
 	}
+}
+
+// adminPool connects as the account administration role. Without its password
+// the gateway runs without the admin panel.
+func adminPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	password := os.Getenv("ADMIN_DB_PASSWORD")
+	if password == "" {
+		return nil, nil
+	}
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("configure PostgreSQL for the admin panel: %w", err)
+	}
+	config.ConnConfig.User, config.ConnConfig.Password = "photo_cloud_admin", password
+	config.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("connect PostgreSQL for the admin panel: %w", err)
+	}
+	return pool, nil
 }
 
 func decodeSecretEnv(name string) ([]byte, error) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"family-photo-cloud/internal/media"
+	"family-photo-cloud/internal/storage"
 )
 
 // MetadataVersion is bumped when extraction or preview rendering learns
@@ -28,15 +29,15 @@ const (
 // it reads capture metadata (date taken, size, camera, place, Live Photo
 // pairing) and renders previews of JPEG, PNG and HEIC photos.
 type Maintenance struct {
-	Store     Store
-	MediaRoot string
-	Location  *time.Location
-	Logger    *slog.Logger
+	Store    Store
+	Volumes  *storage.Set
+	Location *time.Location
+	Logger   *slog.Logger
 }
 
 // ProcessPending handles up to limit items and reports how many it did.
 func (m *Maintenance) ProcessPending(ctx context.Context, limit int) (int, error) {
-	pending, err := m.Store.PendingMetadata(ctx, MetadataVersion, limit)
+	pending, err := m.Store.PendingMetadata(ctx, MetadataVersion, m.Volumes.Online(), limit)
 	if err != nil {
 		return 0, err
 	}
@@ -53,6 +54,9 @@ func (m *Maintenance) ProcessPending(ctx context.Context, limit int) (int, error
 
 func (m *Maintenance) process(ctx context.Context, item PendingMetadata) error {
 	file, meta, err := m.read(item.StorageKey)
+	if errors.Is(err, storage.ErrDriveOffline) {
+		return err // read once the drive is back
+	}
 	if err != nil {
 		// Missing or unreadable bytes are the integrity scrub's to report;
 		// record the attempt so this item is not retried forever.
@@ -70,8 +74,8 @@ func (m *Maintenance) process(ctx context.Context, item PendingMetadata) error {
 		// The photo may have been purged meanwhile, after its previews were.
 		_, err := m.Store.Accessible(context.WithoutCancel(ctx), item.OwnerID, item.ID)
 		if errors.Is(err, ErrNotFound) {
-			_ = os.Remove(thumbnailPreview.path(m.MediaRoot, item.OwnerID, item.ID))
-			_ = os.Remove(displayPreview.path(m.MediaRoot, item.OwnerID, item.ID))
+			_ = os.Remove(thumbnailPreview.path(m.Volumes.MainRoot(), item.OwnerID, item.ID))
+			_ = os.Remove(displayPreview.path(m.Volumes.MainRoot(), item.OwnerID, item.ID))
 		}
 	}
 	return nil
@@ -96,7 +100,7 @@ func (r *faultReader) ReadAt(p []byte, offset int64) (int, error) {
 // read opens an original and extracts what it says about itself. The error
 // tells that the bytes could not be read, not that they made no sense.
 func (m *Maintenance) read(storageKey string) (*os.File, media.Metadata, error) {
-	file, err := m.open(storageKey)
+	file, err := m.Volumes.Open(storageKey)
 	if err != nil {
 		return nil, media.Metadata{}, err
 	}
@@ -118,7 +122,7 @@ func (m *Maintenance) read(storageKey string) (*os.File, media.Metadata, error) 
 }
 
 func (m *Maintenance) renderPreviews(item PendingMetadata, file *os.File, orientation int) {
-	if displayPreview.exists(m.MediaRoot, item.OwnerID, item.ID) {
+	if displayPreview.exists(m.Volumes.MainRoot(), item.OwnerID, item.ID) {
 		return
 	}
 	if _, err := file.Seek(0, 0); err != nil {
@@ -132,19 +136,10 @@ func (m *Maintenance) renderPreviews(item PendingMetadata, file *os.File, orient
 		return // the owner's browser renders the thumbnail instead
 	}
 	// The thumbnail replaces one a browser may have made from the same photo.
-	if err := thumbnailPreview.write(m.MediaRoot, item.OwnerID, item.ID, display.Shrink(serverThumbnailSide)); err != nil {
+	if err := thumbnailPreview.write(m.Volumes.MainRoot(), item.OwnerID, item.ID, display.Shrink(serverThumbnailSide)); err != nil {
 		m.Logger.Warn("write thumbnail", "asset_id", item.ID, "error", err)
 	}
-	if err := displayPreview.write(m.MediaRoot, item.OwnerID, item.ID, display); err != nil {
+	if err := displayPreview.write(m.Volumes.MainRoot(), item.OwnerID, item.ID, display); err != nil {
 		m.Logger.Warn("write display preview", "asset_id", item.ID, "error", err)
 	}
-}
-
-func (m *Maintenance) open(storageKey string) (*os.File, error) {
-	api := API{mediaRoot: m.MediaRoot}
-	path, err := api.originalPath(storageKey)
-	if err != nil {
-		return nil, err
-	}
-	return os.Open(path)
 }

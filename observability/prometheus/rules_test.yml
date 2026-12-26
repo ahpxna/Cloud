@@ -38,7 +38,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: "No checked encrypted backup in the last 36 hours (or ever)"
-              description: "Run `make backup` and read its output; check `systemctl status family-photo-cloud-backup.timer`. A single disk is not a backup."
+              description: "Check the backup worker heartbeat, destination status, and recent jobs in the admin panel."
 
   - name: a backup stays fresh for 36 hours
     interval: 1m
@@ -57,7 +57,7 @@ tests:
               severity: critical
             exp_annotations:
               summary: "No checked encrypted backup in the last 36 hours (or ever)"
-              description: "Run `make backup` and read its output; check `systemctl status family-photo-cloud-backup.timer`. A single disk is not a backup."
+              description: "Check the backup worker heartbeat, destination status, and recent jobs in the admin panel."
 
   - name: integrity cycle older than eight days warns
     interval: 5m

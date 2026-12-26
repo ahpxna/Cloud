@@ -8,7 +8,7 @@ import (
 
 func TestPatchLimiterEnforcesGlobalAndPerUserLimits(t *testing.T) {
 	t.Parallel()
-	limiter := newPatchLimiter(3, 2)
+	limiter := newPatchLimiter(func() Limits { return Limits{ConcurrentUploads: 3, ConcurrentUploadsPerUser: 2} })
 	for slot := 1; slot <= 2; slot++ {
 		if !limiter.Acquire("user-a") {
 			t.Fatalf("user-a should receive slot %d", slot)

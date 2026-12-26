@@ -37,6 +37,8 @@ The accepted direction is:
 For an always-on Linux box and a tested library migration path, follow [ThinkCentre host](docs/runbooks/thinkcentre-host.md).
 For free private family access (Tailscale + web app + iOS Shortcut), see
 [tailnet-family](docs/runbooks/tailnet-family.md).
+Drives, backups, accounts, limits and logs are managed from the phone in the
+[admin panel](docs/runbooks/admin-panel.md).
 For parents using iPhones, see [Hướng dẫn cho ba mẹ](docs/huong-dan-gia-dinh.md).
 
 The web app at `/app/` is modelled on the iPhone Photos app: a timeline by date
@@ -63,21 +65,22 @@ plane now includes full-byte scrubs, scheduled signed-manifest cycles,
 append-only audit export, private Prometheus/Grafana/Alertmanager, synthetic
 upload/download integrity probes, restart/resume chaos testing, encrypted
 restic backup tooling, and an isolated restore drill. These are source-ready
-controls, not proof that a real off-site repository, alert receiver, or iPhone
-acceptance test has been completed.
+controls. Record deployment evidence for each off-site repository, alert
+receiver, and iPhone acceptance test.
 
 ## Operator integrity and recovery
 
-After creating the manifest signing key and a real restic repository, the main
-operator entry points are:
+Create the manifest signing key and configure both backup destinations using
+the [backup and recovery runbook](docs/runbooks/backup-restore.md). The owner
+can connect Google Drive from the host and start backups in the admin panel.
 
 ```bash
 make scrub
 make integrity-cycle
 make audit-export
 make observability-up
-make backup
-make restore-drill
+make connect-google-drive
+RESTORE_DESTINATION=folder make restore-drill
 ```
 
 Use a dedicated probe account for `make synthetic-probe` and local

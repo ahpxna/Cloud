@@ -52,7 +52,7 @@ type directUploader struct {
 	keys                UploadKeyVerifier
 	maxBytes            int64
 	availableBytes      func() (int64, error)
-	minimumFreeBytes    int64
+	limits              func() Limits
 	maxActiveSessions   int
 	createWindow        time.Duration
 	maxCreatesPerWindow int
@@ -102,6 +102,10 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		idle:       d.readIdleTimeout,
 	}
 	w = &replyAfterBody{ResponseWriter: w, body: body}
+	if d.limits().UploadsPaused {
+		writeUploadsPaused(w)
+		return
+	}
 	hashHex := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Content-SHA256")))
 	hashBytes, err := hex.DecodeString(hashHex)
 	if err != nil || len(hashBytes) != sha256.Size {
@@ -159,7 +163,7 @@ func (d *directUploader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:           now.Add(7 * 24 * time.Hour),
 		Now:                 now,
 		AvailableBytes:      available,
-		MinimumFreeBytes:    d.minimumFreeBytes,
+		MinimumFreeBytes:    d.limits().MinimumFreeBytes,
 		MaxActiveSessions:   d.maxActiveSessions,
 		CreateWindow:        d.createWindow,
 		MaxCreatesPerWindow: d.maxCreatesPerWindow,

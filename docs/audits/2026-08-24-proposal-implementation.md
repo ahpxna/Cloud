@@ -35,9 +35,9 @@ iPhone has actually been configured or tested.
 | Operational metrics | `cmd/metrics-exporter` exposes low-cardinality DB/storage/integrity metrics including `quarantining` backlog | Source ready |
 | Prometheus/Grafana/Alertmanager | Loopback-only Compose profile, provisioned dashboard and alert rules | Source ready; external alert receiver/test pending |
 | Protected audit export | `cmd/audit-export` creates immutable JSONL export + SHA-256 sidecar; backup includes exports | Source ready; off-host retention pending |
-| Encrypted off-site backup | `scripts/backup-restic.sh` creates quiescent DB/media/evidence restic snapshot | Source ready; repository/provider not configured by code |
+| Encrypted off-site backup | Host-run Restic snapshot of the database, media and evidence during a gateway pause | Historical implementation. See the [current backup runbook](../runbooks/backup-restore.md). |
 | Isolated restore verification | `scripts/restore-drill.sh` restores DB/media outside production, re-hashes every live asset, and verifies every signed manifest plus exact DB linkage using the public Ed25519 trust key | Source ready; successful dated drill pending |
-| Scheduled backups | systemd daily backup timer | Source ready; do not enable before repository configuration |
+| Scheduled backups | Daily host schedule | Historical implementation. See the [current backup runbook](../runbooks/backup-restore.md). |
 | CI security matrix | Image/build/security jobs extended for the new commands and operational files | Source ready; GitHub execution pending |
 | SBOM | Trivy CycloneDX artifact for every image target | Source ready; CI execution pending |
 | Release image signing/provenance | Tag workflow builds all eight deployable targets and keyless-signs/attests each immutable pushed digest with its CycloneDX SBOM and provenance | Source ready; first signed release pending |

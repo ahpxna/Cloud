@@ -301,7 +301,7 @@ func (r *MemoryRepository) MarkCommitting(ctx context.Context, id, storageKey st
 	return nil
 }
 
-func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey string, hash [32]byte) error {
+func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	session, ok := r.sessions[id]
@@ -323,6 +323,8 @@ func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey str
 			if asset.StorageKey != storageKey {
 				return fmt.Errorf("duplicate digest has inconsistent storage key: %w", ErrInvalidState)
 			}
+			asset.Volume = volume
+			r.assets[assetID] = asset
 			session.AssetID = assetID
 			r.sessions[id] = session
 			return nil
@@ -336,6 +338,7 @@ func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey str
 		ID:               assetID,
 		OwnerID:          session.OwnerID,
 		StorageKey:       storageKey,
+		Volume:           volume,
 		OriginalFilename: session.OriginalFilename,
 		MediaType:        session.MediaType,
 		ByteSize:         session.ExpectedSize,
