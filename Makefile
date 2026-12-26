@@ -35,19 +35,19 @@ protocol-lab-up: env ## Start the loopback-only tus protocol lab
 	docker compose --profile protocol-lab up -d --wait postgres tusd-lab
 
 .PHONY: gateway-up
-gateway-up: env ## Start the authenticated gateway on loopback (requires token key)
-	docker compose --profile gateway up -d --build --wait postgres upload-gateway
+gateway-up: secrets ## Start the authenticated gateway on loopback (requires token key)
+	docker compose --profile gateway up -d --build --wait postgres upload-gateway backup-worker
 
 .PHONY: edge-up
-edge-up: env ## Start gateway plus Cloudflare Tunnel after configuring its token
+edge-up: secrets ## Start gateway plus Cloudflare Tunnel after configuring its token
 	@test -n "$$(sed -n 's/^CLOUDFLARE_TUNNEL_TOKEN=//p' .env)" || (echo "set CLOUDFLARE_TUNNEL_TOKEN in .env"; exit 1)
-	docker compose --profile gateway --profile edge up -d --build --wait postgres upload-gateway cloudflared
+	docker compose --profile gateway --profile edge up -d --build --wait postgres upload-gateway backup-worker cloudflared
 
 .PHONY: tailnet-up
-tailnet-up: env ## Start gateway plus private Tailscale ingress (https://<host>.<tailnet>.ts.net)
+tailnet-up: secrets ## Start gateway plus private Tailscale ingress (https://<host>.<tailnet>.ts.net)
 	@test -n "$$(sed -n 's/^TAILSCALE_AUTHKEY=//p' .env)" -o -s .data/tailscale/tailscaled.state || (echo "set TAILSCALE_AUTHKEY in .env (first start only)"; exit 1)
 	mkdir -p .data/tailscale
-	docker compose --profile gateway --profile tailnet up -d --build --wait postgres upload-gateway tailscale
+	docker compose --profile gateway --profile tailnet up -d --build --wait postgres upload-gateway backup-worker tailscale
 	@host="$$(docker compose --profile tailnet exec -T tailscale tailscale --socket=/tmp/tailscaled.sock status --json 2>/dev/null \
 		| sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -n1)"; \
 	if [ -n "$$host" ] && [ "$$(sed -n 's/^CANONICAL_HOST=//p' .env)" != "$$host" ]; then \
@@ -122,9 +122,15 @@ session-maintenance: env ## Prune expired/revoked refresh generations past reten
 audit-export: env ## Export append-only upload events to JSONL + SHA-256
 	bash scripts/export-audit.sh
 
-.PHONY: backup
-backup: env ## Create a quiescent encrypted restic backup
-	bash scripts/backup-restic.sh
+.PHONY: connect-google-drive
+connect-google-drive: ## Connect Google Drive with host rclone (HEADLESS=1 for remote authorization)
+	bash scripts/connect-google-drive.sh $(if $(filter 1,$(HEADLESS)),--headless,)
+
+.PHONY: show-backup-key
+show-backup-key: ## Display the restic password for offline safekeeping
+	@source scripts/lib/load-env.sh; load_dotenv .env BACKUP_PASSWORD_HOST_PATH; \
+	  key="$${BACKUP_PASSWORD_HOST_PATH:-./.data/secrets/restic-password}"; \
+	  test -s "$$key" && echo "Keep a copy of this key elsewhere; every backup requires it." && cat "$$key"
 
 .PHONY: restore-drill
 restore-drill: env ## Restore a snapshot into isolation and re-hash all originals
@@ -157,16 +163,14 @@ chaos-resume: env ## Restart the local gateway during a slow resumable upload
 	bash scripts/chaos-resume.sh
 
 .PHONY: install-systemd
-install-systemd: ## Install backup/integrity timers on a Linux host
+install-systemd: ## Install integrity and maintenance timers on a Linux host
 	@test "$$(id -u)" -eq 0 || (echo "run with sudo: sudo make install-systemd"; exit 1)
 	install -m 0644 deploy/systemd/family-photo-cloud-integrity.service /etc/systemd/system/
 	install -m 0644 deploy/systemd/family-photo-cloud-integrity.timer /etc/systemd/system/
-	install -m 0644 deploy/systemd/family-photo-cloud-backup.service /etc/systemd/system/
-	install -m 0644 deploy/systemd/family-photo-cloud-backup.timer /etc/systemd/system/
 	install -m 0644 deploy/systemd/family-photo-cloud-session-maintenance.service /etc/systemd/system/
 	install -m 0644 deploy/systemd/family-photo-cloud-session-maintenance.timer /etc/systemd/system/
 	systemctl daemon-reload
-	@echo "Review unit paths/environment, then enable explicitly: systemctl enable --now family-photo-cloud-{integrity,backup,session-maintenance}.timer"
+	@echo "Review unit paths/environment, then enable explicitly: systemctl enable --now family-photo-cloud-{integrity,session-maintenance}.timer"
 
 .PHONY: status
 status: ## Show local container state across all profiles

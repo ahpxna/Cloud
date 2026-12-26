@@ -59,7 +59,7 @@ groups:
           severity: critical
         annotations:
           summary: "No checked encrypted backup in the last 36 hours (or ever)"
-          description: "Run `make backup` and read its output; check `systemctl status family-photo-cloud-backup.timer`. A single disk is not a backup."
+          description: "Check the backup worker heartbeat, destination status, and recent jobs in the admin panel."
 
       - alert: PhotoCloudIntegrityCycleStale
         expr: time() - photo_cloud_last_signed_manifest_timestamp_seconds > 8 * 86400

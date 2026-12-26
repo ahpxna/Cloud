@@ -89,4 +89,30 @@ if [[ ! -s "$grafana_file" ]]; then
   chmod 600 "$grafana_file"
   echo "generated $grafana_file"
 fi
+backup_key="$(current_value BACKUP_PASSWORD_HOST_PATH)"
+backup_key="${backup_key:-./.data/secrets/restic-password}"
+mkdir -p "$(dirname "$backup_key")"
+if [[ ! -e "$backup_key" && ! -L "$backup_key" ]]; then
+  backup_value="$(openssl rand -hex 32)"
+  (set -o noclobber; printf '%s\n' "$backup_value" > "$backup_key") || {
+    echo 'Could not create the backup password file.' >&2; exit 2;
+  }
+  unset backup_value
+  echo "generated BACKUP_PASSWORD_HOST_PATH"
+fi
+[[ -f "$backup_key" && ! -L "$backup_key" && -s "$backup_key" ]] || {
+  echo 'The backup password file must be a nonempty regular file.' >&2; exit 2;
+}
+chmod 600 "$backup_key"
+
+for setting in BACKUP_RCLONE_CONFIG_DIR BACKUP_WORK_DIR BACKUP_STATUS_DIR; do
+  path="$(current_value "$setting")"
+  case "$setting" in
+    BACKUP_RCLONE_CONFIG_DIR) path="${path:-./.data/secrets/backup-rclone}" ;;
+    BACKUP_WORK_DIR) path="${path:-./.data/backup-work}" ;;
+    BACKUP_STATUS_DIR) path="${path:-./.data/backup-status}" ;;
+  esac
+  mkdir -p "$path"
+  chmod 700 "$path"
+done
 echo "secrets are in $env_file (mode 600); values were not printed"

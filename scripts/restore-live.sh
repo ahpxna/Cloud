@@ -7,14 +7,12 @@ cd "$repo_root"
 source "$repo_root/scripts/lib/load-env.sh"
 source "$repo_root/scripts/lib/operator-lock.sh"
 source "$repo_root/scripts/lib/restore.sh"
-load_dotenv "$repo_root/.env"
+load_dotenv "${RESTORE_ENV_FILE:-$repo_root/.env}"
 [[ $# -eq 0 ]] || { echo 'usage: RESTORE_SNAPSHOT=<id> make restore-live (no overwrite option)' >&2; exit 2; }
 
 for tool in docker restic jq realpath sha256sum; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 2; }
 done
-: "${RESTIC_REPOSITORY:?set RESTIC_REPOSITORY}"
-: "${RESTIC_PASSWORD_FILE:?set RESTIC_PASSWORD_FILE}"
 
 # Reject an incomplete recovery kit before locks, directories or containers.
 # Report key names only; secret values never belong in recovery output.
@@ -28,9 +26,10 @@ for key in POSTGRES_PASSWORD GATEWAY_DB_PASSWORD ADMIN_DB_PASSWORD \
     exit 2
   }
 done
-for key in RESTIC_PASSWORD_FILE MANIFEST_TRUST_FINGERPRINTS_FILE \
+for key in BACKUP_PASSWORD_HOST_PATH MANIFEST_TRUST_FINGERPRINTS_FILE \
   MANIFEST_KEY_HOST_PATH MANIFEST_PUBLIC_KEY_HOST_PATH; do
   case "$key" in
+    BACKUP_PASSWORD_HOST_PATH) path="${BACKUP_PASSWORD_HOST_PATH:-$repo_root/.data/secrets/restic-password}" ;;
     MANIFEST_KEY_HOST_PATH) path="${MANIFEST_KEY_HOST_PATH:-$repo_root/.data/secrets/manifest-ed25519.pem}" ;;
     MANIFEST_PUBLIC_KEY_HOST_PATH) path="${MANIFEST_PUBLIC_KEY_HOST_PATH:-$repo_root/.data/secrets/manifest-ed25519-public.pem}" ;;
     *) path="${!key:-}" ;;
@@ -118,11 +117,6 @@ for ((i=0; i<${#canonical[@]}; i++)); do
   done
 done
 restore_snapshot
-# Validate all captured directory mappings before initializing PostgreSQL.
-sources=()
-for key in media_root manifest_root audit_root manifest_public_keyring; do
-  sources+=("$(restore_source_path "$key")")
-done
 
 docker compose up -d --wait postgres
 started_postgres=1
@@ -138,16 +132,19 @@ restore_query() {
     psql -v ON_ERROR_STOP=1 -At -F $'\t' -U "${POSTGRES_USER:-photo_cloud}" \
     -d "${POSTGRES_DB:-photo_cloud}" -c "$1"
 }
+restore_sql() {
+  docker compose exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" postgres \
+    psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-photo_cloud}" -d "${POSTGRES_DB:-photo_cloud}"
+}
 restore_verify
-[[ "$manifest_count" != 0 ]] || { echo 'no signed manifest: run integrity-cycle before backup' >&2; exit 1; }
+[[ "$manifest_count" != 0 ]] || { echo 'A live recovery requires a signed manifest.' >&2; exit 1; }
+restore_finalize
 
-# Copy every captured directory, including hidden files, staging and quarantine.
-# Keep the restored dump/metadata as recovery evidence. No .env/private key/node
-# identity is in these backups; those require the independent recovery kit.
+sources=("$media_root" "$target/manifests" "$target/audit" "$target/run/trust/manifest-public-keyring")
 for ((i=0; i<${#sources[@]}; i++)); do
   destination="${destinations[i+1]}"
   require_empty "$destination"
-  cp -a "${sources[i]}/." "$destination/"
+  if [[ -d "${sources[i]}" ]]; then cp -a "${sources[i]}/." "$destination/"; fi
 done
 if [[ "$(id -u)" == 0 ]]; then
   chown -R "${PHOTO_UID:-1000}:${PHOTO_GID:-1000}" "$media_dest" "$manifest_dest" "$audit_dest" "$keyring_dest"

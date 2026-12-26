@@ -17,7 +17,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/synthetic-probe ./cmd/synthetic-probe \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/audit-export ./cmd/audit-export \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/session-maintenance ./cmd/session-maintenance
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/session-maintenance ./cmd/session-maintenance \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/backup-worker ./cmd/backup-worker
 
 FROM ${RUNTIME_IMAGE} AS runtime-base
 # Pull security-fixed packages from the selected Alpine release before adding
@@ -66,6 +67,24 @@ ENTRYPOINT ["/usr/local/bin/migrate"]
 FROM runtime-base AS session-maintenance
 COPY --from=build /out/session-maintenance /usr/local/bin/session-maintenance
 ENTRYPOINT ["/usr/local/bin/session-maintenance"]
+
+FROM runtime-base AS backup-worker
+USER root
+ARG TARGETARCH
+RUN apk add --no-cache rclone=1.72.1-r4 postgresql18-client=18.7-r0 tzdata=2026f-r0 \
+    && case "$TARGETARCH" in \
+         amd64) sha=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 ;; \
+         arm64) sha=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef ;; \
+         *) exit 1 ;; \
+       esac \
+    && wget -q -O /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_${TARGETARCH}.bz2" \
+    && echo "$sha  /tmp/restic.bz2" | sha256sum -c - \
+    && bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic \
+    && chmod 0755 /usr/local/bin/restic \
+    && rm /tmp/restic.bz2
+COPY --from=build /out/backup-worker /usr/local/bin/backup-worker
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/backup-worker"]
 
 # Keep the Internet-facing gateway as Docker's default final target. CI still
 # builds and scans every privileged/offline tool target explicitly.

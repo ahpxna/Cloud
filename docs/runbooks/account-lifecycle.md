@@ -49,7 +49,7 @@ Finish the purge within 30 days of the request:
 
 1. Ask whether the person wants an export of their originals first; provide it
    through the app or a supervised copy, then confirm receipt.
-2. Take and verify a backup (`make backup`) so the purge itself is recoverable
+2. Take and verify a backup from the admin panel so the purge itself is recoverable
    if it was requested by mistake during the 30-day window.
 3. After the export is confirmed, mark the person's photos as deleted. Without
    this the integrity cycle reports every removed original as missing and signs
