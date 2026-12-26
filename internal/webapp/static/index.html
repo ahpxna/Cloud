@@ -22,6 +22,7 @@
   <span id="offline" class="offline" hidden>Mất kết nối</span>
 
   <main>
+    <div id="admin-reset-notice" class="banner" role="status" hidden></div>
     <!-- ============================================================ login -->
     <section id="view-login" class="view" hidden>
       <div class="login-brand">
@@ -213,6 +214,23 @@
         </label>
         <button id="invite-send" class="primary">Gửi link cài đặt</button>
         <p id="invite-error" class="error" role="alert"></p>
+      </div>
+      <div class="card">
+        <h2>Đổi mật khẩu</h2>
+        <form id="password-form" method="post">
+          <label>Mật khẩu hiện tại
+            <input id="password-current" type="password" autocomplete="current-password">
+          </label>
+          <label>Mật khẩu mới
+            <input id="password-new" type="password" autocomplete="new-password">
+          </label>
+          <label>Nhập lại mật khẩu mới
+            <input id="password-repeat" type="password" autocomplete="new-password">
+          </label>
+          <button id="password-change" class="primary" type="submit">Đổi mật khẩu</button>
+          <p id="password-error" class="error" role="alert"></p>
+          <p id="password-status" class="state ok" role="status"></p>
+        </form>
       </div>
       <div class="card">
         <h2>Xác thực 2 bước</h2>

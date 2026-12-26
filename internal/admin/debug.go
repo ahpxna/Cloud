@@ -79,7 +79,7 @@ func (api *API) removeUpload(_ http.ResponseWriter, r request) (any, error) {
 
 // ---------------------------------------------------------------- file check
 
-// check looks whether every photo's file is there with the right size.
+// check verifies the stored size and hash of each original.
 type check struct {
 	Running    bool         `json:"running"`
 	StartedAt  *time.Time   `json:"started_at"`
@@ -87,6 +87,7 @@ type check struct {
 	Total      int64        `json:"total"`
 	Done       int64        `json:"done"`
 	Missing    int64        `json:"missing"`
+	WrongHash  int64        `json:"wrong_hash"`
 	WrongSize  int64        `json:"wrong_size"`
 	Offline    int64        `json:"offline"`
 	Error      string       `json:"error,omitempty"`
@@ -152,6 +153,7 @@ type storedFile struct {
 	Key    string
 	Volume string
 	Bytes  int64
+	Hash   []byte
 }
 
 func (api *API) checkFiles(ctx context.Context) error {
@@ -165,7 +167,7 @@ func (api *API) checkFiles(ctx context.Context) error {
 	last := "00000000-0000-0000-0000-000000000000"
 	for {
 		rows, err := api.Pool.Query(ctx, `
-            SELECT id::text, storage_key, volume, byte_size FROM assets
+            SELECT id::text, storage_key, volume, stored_size, stored_sha256 FROM assets
             WHERE deleted_at IS NULL AND id > $1::uuid ORDER BY id LIMIT 500`, last)
 		if err != nil {
 			return err
@@ -178,7 +180,7 @@ func (api *API) checkFiles(ctx context.Context) error {
 			return nil
 		}
 		for _, file := range files {
-			problem := api.checkFile(file)
+			problem := api.checkFile(ctx, file)
 			if problem != "" {
 				// It may have moved or been deleted since the list was read.
 				err := api.Pool.QueryRow(ctx, `
@@ -188,8 +190,11 @@ func (api *API) checkFiles(ctx context.Context) error {
 				} else if err != nil {
 					return err
 				} else {
-					problem = api.checkFile(file)
+					problem = api.checkFile(ctx, file)
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			api.noteFile(file, problem)
 		}
@@ -197,7 +202,7 @@ func (api *API) checkFiles(ctx context.Context) error {
 	}
 }
 
-func (api *API) checkFile(file storedFile) string {
+func (api *API) checkFile(ctx context.Context, file storedFile) string {
 	path, err := api.Volumes.Path(file.Volume, file.Key)
 	if errors.Is(err, storage.ErrDriveOffline) || errors.Is(err, storage.ErrUnknownDrive) {
 		return "offline"
@@ -206,11 +211,20 @@ func (api *API) checkFile(file storedFile) string {
 		return "missing"
 	}
 	info, err := os.Stat(path)
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return "missing"
 	}
 	if info.Size() != file.Bytes {
 		return "wrong_size"
+	}
+	if len(file.Hash) != 32 {
+		return "wrong_hash"
+	}
+	if err := storage.CheckFile(ctx, path, [32]byte(file.Hash), file.Bytes); err != nil {
+		if errors.Is(err, storage.ErrDamaged) {
+			return "wrong_hash"
+		}
+		return "missing"
 	}
 	return ""
 }
@@ -229,6 +243,8 @@ func (api *API) noteFile(file storedFile, problem string) {
 		api.check.Missing++
 	case "wrong_size":
 		api.check.WrongSize++
+	case "wrong_hash":
+		api.check.WrongHash++
 	}
 	if len(api.check.Problems) < 100 {
 		api.check.Problems = append(api.check.Problems, checkIssue{Asset: file.ID, Drive: file.Volume, Problem: problem})

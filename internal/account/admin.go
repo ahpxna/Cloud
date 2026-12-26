@@ -116,7 +116,7 @@ func (r *AdminRepository) ResetPassword(ctx context.Context, email, passwordHash
 		if state == "deleting" {
 			return fmt.Errorf("account is being deleted")
 		}
-		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1::uuid`, userID, passwordHash); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now(), admin_reset_at = now() WHERE id = $1::uuid`, userID, passwordHash); err != nil {
 			return err
 		}
 		var err error
@@ -145,6 +145,7 @@ func (r *AdminRepository) ResetMFA(ctx context.Context, email string) (int64, er
 			`DELETE FROM user_mfa_recovery_codes WHERE user_id = $1::uuid`,
 			`DELETE FROM user_mfa_totp WHERE user_id = $1::uuid`,
 			`DELETE FROM mfa_action_throttles WHERE user_id = $1::uuid`,
+			`UPDATE users SET admin_reset_at = now(), updated_at = now() WHERE id = $1::uuid`,
 		} {
 			if _, err := tx.Exec(ctx, statement, userID); err != nil {
 				return err

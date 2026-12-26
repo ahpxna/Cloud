@@ -2,9 +2,10 @@
 
 The normal Compose stack runs `backup-worker`. It dumps PostgreSQL while the
 gateway is serving, then captures the live originals listed in that dump from
-the main drive and any registered photo drives. Restic encrypts each repository
-independently. The worker checks the snapshot inventory and sizes before
-publishing it. It retries moves between photo drives and records originals
+the main drive and any registered photo drives. Originals, displays, and
+thumbnails are encrypted on disk with the media key. Backups contain original
+ciphertext, and restic encrypts each repository independently. The worker
+checks the snapshot inventory and sizes before publishing it. It retries moves between photo drives and records originals
 permanently purged during the capture so recovery keeps them out of the library.
 The backup also contains signed manifests, their public-key history, and audit
 exports. Upload staging, quarantine, previews, and thumbnails are rebuilt or
@@ -13,10 +14,10 @@ left empty on recovery.
 ## Set up both destinations
 
 1. Run `make secrets` as the account configured by `PHOTO_UID` and `PHOTO_GID`,
-   or set ownership so that account can read the key and write the private
-   rclone, work, and status directories. Keep a copy of the key offline. Only
-   the owner should run `make show-backup-key`, which prints the key to the
-   terminal. Recovery requires the same key on either machine.
+   or set ownership so that account can read the keys and write the private
+   rclone, work, and status directories. Keep the recovery code (restic
+   password) offline. Only the owner should run `make show-backup-key`, which
+   prints the code to the terminal.
 2. Set `PHOTO_BACKUP_HOST_ROOT` to the backup disk's mount point, or to a parent
    whose direct children are backup disks. On the ThinkCentre the parent can be
    `/mnt/family-backup`. Mount the disk before initial setup, and make its root
@@ -40,9 +41,10 @@ left empty on recovery.
    and paste the result into the terminal prompt. Keep that authorization out of
    chat and logs. The worker needs write access to this private directory so it
    can save refreshed tokens. Enable Google Drive in the admin panel.
-5. Set `TZ` to your IANA timezone, such as `America/New_York`. Enable scheduling
-   and start a backup for each destination in the admin panel. Check both job
-   results and keep a successful restore drill report for each repository.
+5. Run `make recovery-kit` before the first backup. Set `TZ` to your IANA
+   timezone, such as `America/New_York`. Enable scheduling and start a backup
+   for each destination in the admin panel. Check both job results and keep a
+   successful restore drill report for each repository.
 
 The daily schedule defaults to 03:30 local time. On startup or wake, the worker
 queues the latest missed run for each enabled destination. A failure in one
@@ -66,14 +68,19 @@ If migrating from the host backup timer, disable that timer and keep its old
 repository and recovery instructions until you have checked both new restores.
 The panel and restore commands select snapshots written by the Compose worker.
 
-## Keep the recovery material off the backup host
+## Recovery kit
 
-Store the restic password, application `.env` recovery values, private manifest
-signing key, standalone public key, and Tailscale state in an encrypted recovery
-kit. Preserve the original authentication and encryption keys when migrating
-existing accounts. Database-role passwords can be freshly generated. For the
-Google destination, preserve the protected rclone config or reauthorize the
-same `gdrive` remote.
+Run `make recovery-kit` once before the first backup and again after changes
+to `.env`, any key, or the Google Drive connection. Confirm the code when
+prompted; use `make recovery-kit ARGS="--quiet"` for unattended refreshes.
+A quiet run does not confirm a new recovery code.
+
+The recovery code is the restic password. Keep it in a password manager and
+on paper in a safe place, away from the server and backups. Keep an offline
+copy of the encrypted `recovery-kit.enc` from `RECOVERY_KIT_DIR` (default
+`./.data/recovery-kit`). The kit contains `.env`, the media key, manifest
+keys and keyring, and the rclone config if present. Every snapshot includes
+`/recovery-kit/recovery-kit.enc`. Preserve Tailscale state separately.
 
 Pin the public manifest key fingerprints in an independently held file. Create
 or update it from the approved keyring after an approved rotation, and set
@@ -84,6 +91,49 @@ or update it from the approved keyring after an approved rotation, and set
   > "$MANIFEST_TRUST_FINGERPRINTS_FILE"
 chmod 600 "$MANIFEST_TRUST_FINGERPRINTS_FILE"
 ```
+
+To recover a dead server with only the recovery code and a backup:
+
+1. On a new host, check out the project and install the restore tools below.
+   Set `REPOSITORY` to the existing repository (folder path or
+   `rclone:gdrive:<repository-path>`; configure temporary rclone access to the
+   same Google Drive account if needed). Put the code in a mode-0600 file at
+   `CODE_FILE`, and set `STAGING` to a new private directory. Use absolute
+   file paths.
+2. Restore and open just the kit (replace `latest` with the chosen snapshot
+   ID when recovering an older backup):
+
+   ```bash
+   restic -r "$REPOSITORY" --password-file "$CODE_FILE" restore latest \
+     --include /recovery-kit --target "$STAGING"
+   make recovery-kit-open KIT="$STAGING/recovery-kit/recovery-kit.enc" \
+     CODE_FILE="$CODE_FILE" OUTPUT="$STAGING/kit"
+   ```
+
+3. Copy `kit/env` from staging to `.env`. Install `kit/media-key`,
+   `kit/manifest-key.pem`, `kit/manifest-public.pem`, and `kit/backup-rclone/`
+   (if present) at `MEDIA_KEY_HOST_PATH`, `MANIFEST_KEY_HOST_PATH`,
+   `MANIFEST_PUBLIC_KEY_HOST_PATH`, and `BACKUP_RCLONE_CONFIG_DIR` as set in
+   the recovered `.env`. Copy the code file to `BACKUP_PASSWORD_HOST_PATH`.
+   Step 2 prints the target path of each file. Keep
+   `kit/manifest-public-keyring/` separately for trust checks until the live
+   restore populates the empty keyring directory. Adjust host paths and
+   ownership as needed; keep secret files 0600 and directories 0700.
+4. Set `MANIFEST_TRUST_FINGERPRINTS_FILE` to the offline pins and follow
+   *Recover into an empty serving stack* below for the same snapshot. If the
+   pins are also lost, recreating them from the recovered keyring forfeits
+   independent signer verification.
+
+Without a usable database, restore the media ciphertext and recover the
+originals directly (repeat for each restored media root):
+
+```bash
+make media-recover MEDIA_ROOT=/path/to/restored/media \
+  MEDIA_KEY_HOST_PATH=/path/to/media-key OUTPUT=/path/to/private/output
+```
+
+If the server and recovery code are both lost, the backups and kit cannot
+be opened. Without the media key, the media ciphertext cannot be decrypted.
 
 ## Run an isolated restore drill
 

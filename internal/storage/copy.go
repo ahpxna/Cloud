@@ -16,11 +16,9 @@ import (
 // ErrDamaged means a file's bytes no longer match their recorded hash.
 var ErrDamaged = errors.New("file does not match its recorded hash")
 
-// CopyIn writes a verified copy of source to a drive other than the main one.
-// The file appears under its key only when every byte is on the disk and
-// matches the hash. An identical file already there is kept. Only one gateway
-// writes, and the caller holds the content's lock.
-func (s *Set) CopyIn(ctx context.Context, source *os.File, name, key, temporary string, hash [32]byte, size int64, pace func(int)) error {
+// CopyIn publishes a verified copy of the stored bytes. The caller holds the
+// storage key's lock.
+func (s *Set) CopyIn(ctx context.Context, source *os.File, name, key string, hash [32]byte, size int64, pace func(int)) error {
 	volume, err := s.verify(name)
 	if err != nil {
 		return err
@@ -29,25 +27,45 @@ func (s *Set) CopyIn(ctx context.Context, source *os.File, name, key, temporary 
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(destination); err == nil {
-		return checkFile(ctx, destination, hash, size)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(destination); errors.Is(err, fs.ErrNotExist) {
+		linked, err := publishIncoming(volume.root, destination, func(file *os.File) error {
+			written, digest, err := hashCopy(ctx, file, io.NewSectionReader(source, 0, size+1), pace)
+			if err == nil && (written != size || !bytes.Equal(digest, hash[:])) {
+				return ErrDamaged
+			}
+			return err
+		})
+		if err == nil {
+			_, err = s.verify(name)
+			return err
+		}
+		if !linked || !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
-	folder := filepath.Join(volume.root, incoming)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	if err := CheckFile(ctx, destination, hash, size); err != nil {
 		return err
 	}
-	partial := filepath.Join(folder, temporary)
-	file, err := os.OpenFile(partial, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err := syncPublished(volume.root, destination); err != nil {
+		return err
+	}
+	_, err = s.verify(name)
+	return err
+}
+
+// publishIncoming reports whether a destination was reached, even on a sync
+// failure or when another copy already occupies that name.
+func publishIncoming(root, destination string, write func(*os.File) error) (bool, error) {
+	folder := filepath.Join(root, incoming)
+	file, err := os.CreateTemp(folder, "original-")
 	if err != nil {
-		return err
+		return false, err
 	}
+	partial := file.Name()
 	defer os.Remove(partial)
-	written, digest, err := hashCopy(ctx, file, io.NewSectionReader(source, 0, size+1), pace)
-	if err == nil && (written != size || !bytes.Equal(digest, hash[:])) {
-		err = ErrDamaged
-	}
+	err = write(file)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -55,22 +73,30 @@ func (s *Set) CopyIn(ctx context.Context, source *os.File, name, key, temporary 
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return err
+		return false, err
 	}
-	if err := os.Rename(partial, destination); err != nil {
-		return err
+	if err := os.Link(partial, destination); err != nil {
+		return errors.Is(err, fs.ErrExist), err
 	}
-	for path := filepath.Dir(destination); path != volume.root && path != "." && path != "/"; path = filepath.Dir(path) {
+	if err := os.Remove(partial); err != nil {
+		return true, err
+	}
+	return true, syncPublished(root, destination)
+}
+
+func syncPublished(root, destination string) error {
+	for path := filepath.Dir(destination); ; path = filepath.Dir(path) {
 		if err := syncFolder(path); err != nil {
 			return err
 		}
+		if path == root {
+			break
+		}
 	}
-	// The drive may have been pulled while its folder was being written to.
-	_, err = s.verify(name)
-	return err
+	return syncFolder(filepath.Join(root, incoming))
 }
 
 func hashCopy(ctx context.Context, destination io.Writer, source io.Reader, pace func(int)) (int64, []byte, error) {
@@ -101,12 +127,20 @@ func hashCopy(ctx context.Context, destination io.Writer, source io.Reader, pace
 	}
 }
 
-func checkFile(ctx context.Context, path string, hash [32]byte, size int64) error {
+// CheckFile verifies a file's stored bytes without opening the vault.
+func CheckFile(ctx context.Context, path string, hash [32]byte, size int64) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != size {
+		return ErrDamaged
+	}
 	count, digest, err := hashCopy(ctx, io.Discard, file, nil)
 	if err != nil {
 		return err
@@ -129,7 +163,7 @@ func syncFolder(path string) error {
 // ClearIncoming deletes copies a crash cut short. Nothing else may be writing.
 func (s *Set) ClearIncoming() error {
 	for _, volume := range s.Volumes() {
-		if !volume.Online || volume.Name == Main {
+		if _, err := s.verify(volume.Name); err != nil {
 			continue
 		}
 		folder := filepath.Join(volume.root, incoming)
@@ -141,7 +175,10 @@ func (s *Set) ClearIncoming() error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := os.RemoveAll(filepath.Join(folder, entry.Name())); err != nil {
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			if err := os.Remove(filepath.Join(folder, entry.Name())); err != nil {
 				return err
 			}
 		}

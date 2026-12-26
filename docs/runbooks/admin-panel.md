@@ -31,7 +31,11 @@ Changes are kept in **Gỡ lỗi → Lịch sử thay đổi** (table `admin_eve
 | Cài đặt máy chủ | Pause uploads, change free-space and concurrency limits and how long deleted photos stay |
 | Gỡ lỗi | Retry or remove failed uploads, check every original, rebuild previews, read logs, save a debug file, restart |
 
-An admin manages accounts but cannot open another person's private photos here.
+An admin can move, check, back up and restore files without seeing private
+photos; root with the media key can decrypt them.
+An admin password or two-factor reset shows a notice to the owner for 30 days.
+Users can change their password in settings, signing out their other devices
+while keeping their iPhone shortcut upload keys.
 
 ## Add a family member
 
@@ -66,8 +70,8 @@ Signing in to Google happens on the host, never in the panel:
 make connect-google-drive
 ```
 
-Then turn on **Google Drive** under **Sao lưu**. Backups are encrypted. Keep a
-copy of the key from `make show-backup-key` away from the server; without it no
+Then turn on **Google Drive** under **Sao lưu**. Backups are encrypted. Keep the
+recovery code from `make show-backup-key` away from the server; without it no
 backup can be opened. See [backup and restore](backup-restore.md).
 
 ## Debug file

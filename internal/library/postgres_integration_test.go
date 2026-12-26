@@ -34,6 +34,7 @@ import (
 	"family-photo-cloud/internal/media"
 	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,7 @@ type family struct {
 	store     *library.PostgresStore
 	api       *library.API
 	mediaRoot string
+	mediaKey  *vault.Key
 	sessions  map[string]string
 	counter   int
 }
@@ -91,12 +93,16 @@ func startFamily(t *testing.T) *family {
 	t.Cleanup(pool.Close)
 	repo := upload.NewPostgresRepository(pool)
 	mediaRoot := filepath.Join(root, "media")
-	processor, err := upload.NewProcessor(repo, mediaRoot)
+	mediaKey, err := vault.NewKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor, err := upload.NewProcessor(repo, mediaRoot, mediaKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := library.NewPostgresStore(pool)
-	api, err := library.NewAPI(repo, mediaRoot)
+	api, err := library.NewAPI(repo, mediaRoot, mediaKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +111,7 @@ func startFamily(t *testing.T) *family {
 		t.Fatal(err)
 	}
 	api.EnableViewTickets(tokens)
-	f := &family{t: t, ctx: ctx, pool: pool, repo: repo, processor: processor, store: store, api: api, mediaRoot: mediaRoot, sessions: map[string]string{}}
+	f := &family{t: t, ctx: ctx, pool: pool, repo: repo, processor: processor, store: store, api: api, mediaRoot: mediaRoot, mediaKey: mediaKey, sessions: map[string]string{}}
 	api.UseStore(store, purger{f})
 	return f
 }
@@ -323,11 +329,10 @@ func TestLibraryCurationTimelineAndRecentlyDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := filepath.Join(f.mediaRoot, filepath.FromSlash(beachItem.StorageKey))
-	thumbnail := filepath.Join(f.mediaRoot, "thumbnails", mom, beach+".jpg")
-	display := filepath.Join(f.mediaRoot, "displays", mom, beach+".jpg")
+	thumbnail := filepath.Join(f.mediaRoot, "thumbnails", mom, beach)
+	display := filepath.Join(f.mediaRoot, "displays", mom, beach)
 	for _, preview := range []string{thumbnail, display} {
-		_ = os.MkdirAll(filepath.Dir(preview), 0o700)
-		_ = os.WriteFile(preview, []byte("preview"), 0o600)
+		f.writeEncrypted(preview, mom, []byte("preview"))
 	}
 	if purged := f.json(mom, http.MethodPost, "/v1/assets/trash/empty", map[string]any{}, http.StatusOK)["changed"]; purged != float64(1) {
 		t.Fatalf("purged = %v", purged)
@@ -688,7 +693,7 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 	}
 	server, err := gateway.New(gateway.Config{
 		Repository: f.repo, Accounts: account.NewPostgresRepository(f.pool), Tokens: tokens,
-		Library: f.store, MediaRoot: f.mediaRoot, MaxUploadBytes: 1 << 20, ChunkBytes: 1 << 16,
+		Library: f.store, MediaKey: f.mediaKey, MediaRoot: f.mediaRoot, MaxUploadBytes: 1 << 20, ChunkBytes: 1 << 16,
 		ReconcileInterval: time.Hour, LoginThrottleHMACKey: []byte(strings.Repeat("l", 32)),
 		MFAEncryptionKey: []byte(strings.Repeat("m", 32)), RefreshRetryEncryptionKey: []byte(strings.Repeat("r", 32)),
 		GlobalLoginBurst: 100, GlobalLoginRatePerSecond: 100, Logger: testLogger(),
@@ -772,12 +777,7 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 	for _, id := range ids {
 		for _, folder := range []string{"thumbnails", "displays"} {
 			path := filepath.Join(f.mediaRoot, folder, owner)
-			if err := os.MkdirAll(path, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(path, id+".jpg"), preview.Bytes(), 0600); err != nil {
-				t.Fatal(err)
-			}
+			f.writeEncrypted(filepath.Join(path, id), owner, preview.Bytes())
 		}
 	}
 	// Prepare tickets/download sets before locking; they must not bypass a later lock.
@@ -928,7 +928,16 @@ func TestLibraryPasswordLockGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filepath.Join(f.mediaRoot, filepath.FromSlash(item.StorageKey)))
+	file, err := os.Open(filepath.Join(f.mediaRoot, filepath.FromSlash(item.StorageKey)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	original, err := f.mediaKey.Open(file, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1001,7 +1010,7 @@ func TestMetadataPendingAndPurgeSweep(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != photo {
 		t.Fatalf("pending = %v %v", pending, err)
 	}
-	maintenance := &library.Maintenance{Store: f.store, Volumes: f.processor.Volumes(), Logger: testLogger()}
+	maintenance := &library.Maintenance{Store: f.store, Volumes: f.processor.Volumes(), MediaKey: f.mediaKey, Logger: testLogger()}
 	if done, err := maintenance.ProcessPending(f.ctx, 10); err != nil || done != 1 {
 		t.Fatalf("processed %d: %v", done, err)
 	}
@@ -1039,3 +1048,17 @@ func TestMetadataPendingAndPurgeSweep(t *testing.T) {
 }
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func (f *family) writeEncrypted(path, owner string, content []byte) {
+	f.t.Helper()
+	var ciphertext bytes.Buffer
+	if err := f.mediaKey.Encrypt(f.ctx, &ciphertext, bytes.NewReader(content), owner, int64(len(content))); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, ciphertext.Bytes(), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}

@@ -19,7 +19,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/audit-export ./cmd/audit-export \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/session-maintenance ./cmd/session-maintenance \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/backup-worker ./cmd/backup-worker
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/backup-worker ./cmd/backup-worker \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/media-recover ./cmd/media-recover
 
 # restic's own release is built with a Go that has known flaws, so it is built
 # here from its source, which Go checks against the public checksum database.
@@ -88,6 +89,10 @@ COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=build /out/backup-worker /usr/local/bin/backup-worker
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/backup-worker"]
+
+FROM runtime-base AS media-recover
+COPY --from=build /out/media-recover /usr/local/bin/media-recover
+ENTRYPOINT ["/usr/local/bin/media-recover"]
 
 # Keep the Internet-facing gateway as Docker's default final target. CI still
 # builds and scans every privileged/offline tool target explicitly.

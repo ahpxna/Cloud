@@ -19,6 +19,7 @@ import (
 	"family-photo-cloud/internal/auth"
 	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -45,6 +46,7 @@ type API struct {
 	lockState        auth.LibraryLockState
 	store            Store
 	mediaRoot        string
+	mediaKey         *vault.Key
 	volumes          *storage.Set
 	trashRetention   func() time.Duration
 	writeIdleTimeout time.Duration
@@ -80,9 +82,12 @@ func (api *API) UseTrashRetention(retention func() time.Duration) { api.trashRet
 
 // NewAPI serves the read-only library over an upload.AssetRepository. Call
 // UseStore to enable everything else.
-func NewAPI(repository upload.AssetRepository, mediaRoot string) (*API, error) {
+func NewAPI(repository upload.AssetRepository, mediaRoot string, mediaKey *vault.Key) (*API, error) {
 	if repository == nil {
 		return nil, errors.New("asset repository is required")
+	}
+	if mediaKey == nil {
+		return nil, errors.New("media key is required")
 	}
 	volumes, err := storage.Open(context.Background(), storage.Config{MainRoot: mediaRoot})
 	if err != nil {
@@ -92,6 +97,7 @@ func NewAPI(repository upload.AssetRepository, mediaRoot string) (*API, error) {
 		store:            legacyStore{assets: repository},
 		mediaRoot:        volumes.MainRoot(),
 		volumes:          volumes,
+		mediaKey:         mediaKey,
 		trashRetention:   func() time.Duration { return TrashRetention },
 		writeIdleTimeout: originalWriteIdleTimeout,
 		writeMaxDuration: originalWriteMaxDuration,
@@ -601,6 +607,7 @@ func (api *API) summary(w http.ResponseWriter, r *http.Request, principal auth.P
 		"counts":               counts,
 		"covers":               coverURLs,
 		"usage":                usageResponse,
+		"admin_reset_at":       usage.AdminResetAt,
 		"trash_retention_days": int(api.trashRetention() / (24 * time.Hour)),
 		"sorts":                SortNames,
 	})
@@ -624,13 +631,13 @@ func (api *API) original(w http.ResponseWriter, r *http.Request, principal auth.
 
 // openOriginal finds an item the viewer may open and opens its bytes,
 // writing the error response itself when it cannot.
-func (api *API) openOriginal(w http.ResponseWriter, r *http.Request, principal auth.Principal, assetID string) (Item, *os.File, bool) {
+func (api *API) openOriginal(w http.ResponseWriter, r *http.Request, principal auth.Principal, assetID string) (Item, *vault.Reader, bool) {
 	asset, err := api.store.Accessible(r.Context(), principal.UserID, assetID)
 	if err != nil {
 		api.writeStoreError(w, err, "could not load asset")
 		return Item{}, nil, false
 	}
-	file, err := api.volumes.Open(asset.StorageKey)
+	file, err := api.volumes.OpenOriginal(asset.StorageKey, asset.OwnerID, api.mediaKey)
 	if errors.Is(err, storage.ErrInvalidKey) {
 		writeProblem(w, http.StatusInternalServerError, "asset_storage_key_invalid", "asset storage is unavailable")
 		return Item{}, nil, false
@@ -648,13 +655,7 @@ func (api *API) openOriginal(w http.ResponseWriter, r *http.Request, principal a
 		writeProblem(w, http.StatusInternalServerError, "asset_read_failed", "could not read asset")
 		return Item{}, nil, false
 	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		file.Close()
-		writeProblem(w, http.StatusInternalServerError, "asset_read_failed", "could not read asset")
-		return Item{}, nil, false
-	}
-	if info.Size() != asset.ByteSize {
+	if file.Size() != asset.ByteSize {
 		file.Close()
 		writeProblem(w, http.StatusConflict, "asset_size_mismatch", "asset failed integrity precondition")
 		return Item{}, nil, false

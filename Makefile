@@ -133,11 +133,24 @@ audit-export: env ## Export append-only upload events to JSONL + SHA-256
 connect-google-drive: ## Connect Google Drive with host rclone (HEADLESS=1 for remote authorization)
 	bash scripts/connect-google-drive.sh $(if $(filter 1,$(HEADLESS)),--headless,)
 
+.PHONY: media-recover
+media-recover: ## Decrypt originals offline with the media key
+	go run ./cmd/media-recover -media-root "$(MEDIA_ROOT)" -key "$(MEDIA_KEY_HOST_PATH)" -output "$(OUTPUT)"
+
 .PHONY: show-backup-key
 show-backup-key: ## Display the restic password for offline safekeeping
 	@source scripts/lib/load-env.sh; load_dotenv .env BACKUP_PASSWORD_HOST_PATH; \
 	  key="$${BACKUP_PASSWORD_HOST_PATH:-./.data/secrets/restic-password}"; \
 	  test -s "$$key" && echo "Keep a copy of this key elsewhere; every backup requires it." && cat "$$key"
+
+.PHONY: recovery-kit
+recovery-kit: ## Create or refresh the encrypted recovery kit (ARGS="--quiet" skips confirmation)
+	bash scripts/recovery-kit.sh create $(ARGS)
+
+.PHONY: recovery-kit-open
+recovery-kit-open: ## Open and verify a recovery kit using the recovery code file
+	@test -n "$(KIT)" -a -n "$(CODE_FILE)" -a -n "$(OUTPUT)" || (echo "usage: make recovery-kit-open KIT=/path/to/recovery-kit.enc CODE_FILE=/path/to/code OUTPUT=/path/to/empty-directory"; exit 1)
+	bash scripts/recovery-kit.sh open "$(KIT)" "$(CODE_FILE)" "$(OUTPUT)"
 
 .PHONY: restore-drill
 restore-drill: env ## Restore a snapshot into isolation and re-hash all originals

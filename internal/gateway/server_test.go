@@ -19,6 +19,7 @@ import (
 
 	"family-photo-cloud/internal/auth"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 )
 
 const (
@@ -45,6 +46,7 @@ func newGatewayFixture(t *testing.T) *gatewayFixture {
 	mediaRoot := t.TempDir()
 	server, err := New(Config{
 		Repository:       repository,
+		MediaKey:         testMediaKey(t),
 		Tokens:           tokens,
 		MediaRoot:        mediaRoot,
 		MaxUploadBytes:   1 << 20,
@@ -301,4 +303,13 @@ func (fixture *gatewayFixture) getSession(token, id string) createResponse {
 		fixture.t.Fatal(err)
 	}
 	return result
+}
+
+func testMediaKey(t *testing.T) *vault.Key {
+	t.Helper()
+	key, err := vault.NewKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

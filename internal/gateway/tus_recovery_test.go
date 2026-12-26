@@ -77,7 +77,7 @@ func TestRestartResetsPartiallyUploadedTusResource(t *testing.T) {
 		t.Fatalf("tusd sidecar format changed: %s", sidecar)
 	}
 
-	processor, err := upload.NewProcessor(fixture.repository, fixture.mediaRoot)
+	processor, err := upload.NewProcessor(fixture.repository, fixture.mediaRoot, testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

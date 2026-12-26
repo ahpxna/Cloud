@@ -486,10 +486,11 @@ func (s *PostgresStore) Usage(ctx context.Context, ownerID string, includeHidden
             count(*) FILTER (WHERE trashed_at IS NOT NULL),
             COALESCE(sum(byte_size) FILTER (WHERE trashed_at IS NOT NULL), 0),
             count(*) FILTER (WHERE trashed_at IS NULL AND hidden),
-            (SELECT quota_bytes FROM users WHERE id = $1::uuid)
+            (SELECT quota_bytes FROM users WHERE id = $1::uuid),
+            (SELECT admin_reset_at FROM users WHERE id = $1::uuid AND admin_reset_at > now() - interval '30 days')
         FROM assets WHERE owner_id = $1::uuid AND deleted_at IS NULL`, ownerID, includeHidden).Scan(
 		&usage.PhotoCount, &usage.PhotoBytes, &usage.VideoCount, &usage.VideoBytes,
-		&usage.TrashCount, &usage.TrashBytes, &usage.HiddenCount, &usage.QuotaBytes)
+		&usage.TrashCount, &usage.TrashBytes, &usage.HiddenCount, &usage.QuotaBytes, &usage.AdminResetAt)
 	return usage, err
 }
 

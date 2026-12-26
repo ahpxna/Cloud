@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestEnvDurationStrict(t *testing.T) {
@@ -32,5 +36,38 @@ func TestEnvIntRejectsArchitectureOverflow(t *testing.T) {
 	t.Setenv("PHOTO_TEST_INT", "2147483648")
 	if _, err := envInt("PHOTO_TEST_INT", 1); err == nil {
 		t.Fatal("envInt accepted a value larger than math.MaxInt")
+	}
+}
+
+type mediaKeyRecord struct{ id string }
+
+func (db *mediaKeyRecord) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	if db.id == "" {
+		db.id = args[0].(string)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (db *mediaKeyRecord) QueryRow(context.Context, string, ...any) pgx.Row { return db }
+
+func (db *mediaKeyRecord) Scan(dest ...any) error {
+	*dest[0].(*string) = db.id
+	return nil
+}
+
+func TestStartupChecksMediaKeyID(t *testing.T) {
+	db := new(mediaKeyRecord)
+	const first, different = "0123456789abcdef", "fedcba9876543210"
+	if err := checkMediaKey(t.Context(), db, first); err != nil {
+		t.Fatalf("register first key: %v", err)
+	}
+	if err := checkMediaKey(t.Context(), db, first); err != nil {
+		t.Fatalf("accept recorded key: %v", err)
+	}
+	if err := checkMediaKey(t.Context(), db, different); err == nil {
+		t.Fatal("accepted a different key")
+	}
+	if db.id != first {
+		t.Fatalf("recorded key changed to %q", db.id)
 	}
 }

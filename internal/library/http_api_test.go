@@ -10,6 +10,8 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,7 +22,9 @@ import (
 	"time"
 
 	"family-photo-cloud/internal/auth"
+	"family-photo-cloud/internal/media"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 )
 
 const (
@@ -76,7 +80,11 @@ func newLibraryFixture(t *testing.T) *libraryFixture {
 	t.Helper()
 	root := t.TempDir()
 	assets := &fakeAssets{}
-	api, err := NewAPI(assets, root)
+	key, err := vault.NewKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := NewAPI(assets, root, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,12 +94,20 @@ func newLibraryFixture(t *testing.T) *libraryFixture {
 func (f *libraryFixture) addAsset(id, owner string, content []byte, created time.Time) upload.Asset {
 	f.t.Helper()
 	hash := sha256.Sum256(content)
-	key := filepath.ToSlash(filepath.Join("originals", owner, hex.EncodeToString(hash[:1]), hex.EncodeToString(hash[:])))
+	name, err := f.api.mediaKey.Name(owner, hash)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	key := filepath.ToSlash(filepath.Join("originals", owner, name[:2], name))
 	path := filepath.Join(f.root, filepath.FromSlash(key))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.WriteFile(path, content, 0o600); err != nil {
+	var encrypted bytes.Buffer
+	if err := f.api.mediaKey.Encrypt(f.t.Context(), &encrypted, bytes.NewReader(content), owner, int64(len(content))); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, encrypted.Bytes(), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 	asset := upload.Asset{
@@ -305,7 +321,7 @@ func TestOriginalEnforcesOwnershipIntegrityAndRanges(t *testing.T) {
 			t.Fatalf("storage key %q status = %d, want 500", key, response.Code)
 		}
 	}
-	fixture.assets.assets[0].StorageKey = "originals/missing"
+	fixture.assets.assets[0].StorageKey = filepath.ToSlash(filepath.Join("originals", ownerA, "ab", strings.Repeat("ab", 32)))
 	if response := fixture.serve(http.MethodGet, "/v1/assets/a1/original", ownerA, nil); response.Code != http.StatusGone {
 		t.Fatalf("missing bytes status = %d, want 410", response.Code)
 	}
@@ -448,5 +464,98 @@ func TestThumbnailIsValidatedReencodedAndListed(t *testing.T) {
 	}
 	if response := fixture.serve(http.MethodGet, "/v1/assets/a1/thumbnail", ownerB, nil); response.Code != http.StatusNotFound {
 		t.Fatalf("cross-owner thumbnail status = %d", response.Code)
+	}
+}
+
+type pendingPreviewStore struct {
+	Store
+	item PendingMetadata
+}
+
+func (s pendingPreviewStore) PendingMetadata(context.Context, int, []string, int) ([]PendingMetadata, error) {
+	return []PendingMetadata{s.item}, nil
+}
+
+func (pendingPreviewStore) SaveMetadata(context.Context, string, int, media.Metadata) error {
+	return nil
+}
+
+func TestOriginalAndPreviewsKeepPlaintextOffDisk(t *testing.T) {
+	f := newLibraryFixture(t)
+	ctx := t.Context()
+	marker := []byte("plaintext marker from the uploaded photograph")
+	content := append(jpegBytes(t, 32, 24), marker...)
+	repository := upload.NewMemoryRepository()
+	processor, err := upload.NewProcessor(repository, f.root, f.api.mediaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(content))
+	session, _, err := repository.CreateSession(ctx, upload.CreateSessionInput{
+		OwnerID: ownerA, ClientAssetID: "marker", OriginalFilename: "marker.jpg", MediaType: "image/jpeg",
+		ExpectedSize: size, ClientSHA256: sha256.Sum256(content), ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.ClaimTusCreation(ctx, session.ID, ownerA, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(processor.StagingDirectory(), session.ID), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.MarkReceived(ctx, session.ID, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.Process(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	session, err = repository.SessionByID(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := pendingPreviewStore{
+		Store: legacyStore{assets: repository},
+		item:  PendingMetadata{ID: session.AssetID, OwnerID: ownerA, StorageKey: session.FinalStorageKey, MediaType: session.MediaType},
+	}
+	f.api.store = store
+	maintenance := Maintenance{Store: store, Volumes: f.api.volumes, MediaKey: f.api.mediaKey, Logger: slog.New(slog.DiscardHandler), Location: time.UTC}
+	if count, err := maintenance.ProcessPending(ctx, 1); err != nil || count != 1 {
+		t.Fatalf("render previews: processed=%d err=%v", count, err)
+	}
+
+	for dir, route := range map[string]string{"originals": "original", "displays": "display", "thumbnails": "thumbnail"} {
+		response := f.serve(http.MethodGet, "/v1/assets/"+session.AssetID+"/"+route, ownerA, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s HTTP status = %d", route, response.Code)
+		}
+		plaintext := response.Body.Bytes()
+		if dir == "originals" && !bytes.Equal(plaintext, content) {
+			t.Fatal("downloaded original did not match the upload")
+		}
+		if _, err := jpeg.Decode(bytes.NewReader(plaintext)); err != nil {
+			t.Fatalf("%s did not decrypt to a JPEG: %v", route, err)
+		}
+		count := 0
+		err := filepath.WalkDir(filepath.Join(f.root, dir), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			count++
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if filepath.Ext(path) != "" || bytes.Contains(raw, marker) || bytes.Contains(raw, plaintext[:16]) {
+				t.Errorf("%s contains a plaintext marker or has an extension", path)
+			}
+			if owner, err := vault.Owner(bytes.NewReader(raw)); err != nil || owner != ownerA {
+				t.Errorf("%s has no vault header for the owner: %v", path, err)
+			}
+			return nil
+		})
+		if err != nil || count != 1 {
+			t.Fatalf("%s: saw %d ciphertext files, err=%v", dir, count, err)
+		}
 	}
 }

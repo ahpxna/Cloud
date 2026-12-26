@@ -25,6 +25,7 @@ import (
 	"family-photo-cloud/internal/settings"
 	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/jackc/pgx/v5"
@@ -98,7 +99,12 @@ func TestPanelAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mediaKey, err := vault.NewKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	server, err := gateway.New(gateway.Config{
+		MediaKey:   mediaKey,
 		Repository: upload.NewPostgresRepository(pool), Accounts: account.NewPostgresRepository(pool), Tokens: tokens,
 		MediaRoot: mediaRoot, MaxUploadBytes: 1 << 30, ChunkBytes: 1 << 20, MinimumFreeBytes: 1,
 		LoginThrottleHMACKey: key, GlobalLoginRatePerSecond: 100, GlobalLoginBurst: 100,

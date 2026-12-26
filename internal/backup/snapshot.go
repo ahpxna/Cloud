@@ -26,10 +26,25 @@ var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 const snapshotFileError = "snapshot_file_error"
+const recoveryKit = "/recovery-kit/recovery-kit.enc"
 
 type asset struct {
 	id, key, hash, volume, source string
 	size                          int64
+}
+
+func recoveryKitInfo() (os.FileInfo, error) {
+	info, err := os.Lstat(recoveryKit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, failure("recovery_kit_missing", "The encrypted recovery kit is missing. Run make recovery-kit on the server.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("recovery kit must be a regular file")
+	}
+	return info, nil
 }
 
 func (w worker) execute(ctx context.Context, job Job, target targetSettings, schedule Schedule) error {
@@ -38,6 +53,11 @@ func (w worker) execute(ctx context.Context, job Job, target targetSettings, sch
 	}
 	if job.Kind == "verify" && target.repositoryID == nil {
 		return failure("snapshot_missing", "There is no completed snapshot to verify.")
+	}
+	if job.Kind == "backup" {
+		if _, err := recoveryKitInfo(); err != nil {
+			return err
+		}
 	}
 	r, err := w.openRepository(ctx, job.Destination, target, schedule, job.Kind == "backup")
 	if err != nil {
@@ -96,7 +116,7 @@ func (w worker) inventory(ctx context.Context, dump string) ([]asset, []string, 
 		"--snapshot="+snapshot, "--file="+dump).Run(); err != nil {
 		return nil, nil, failure("database_dump_failed", "Could not export the PostgreSQL backup.")
 	}
-	rows, err := tx.Query(ctx, `SELECT id::text,owner_id::text,storage_key,byte_size,encode(content_sha256,'hex'),
+	rows, err := tx.Query(ctx, `SELECT id::text,owner_id::text,storage_key,stored_size,encode(stored_sha256,'hex'),
 	    COALESCE(to_jsonb(a)->>'volume','main') FROM assets a WHERE deleted_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, nil, err
@@ -109,8 +129,9 @@ func (w worker) inventory(ctx context.Context, dump string) ([]asset, []string, 
 			rows.Close()
 			return nil, nil, err
 		}
-		if !hashPattern.MatchString(a.hash) || !uuidPattern.MatchString(owner) ||
-			a.key != "originals/"+owner+"/"+a.hash[:2]+"/"+a.hash {
+		name := filepath.Base(a.key)
+		if a.size <= 0 || !hashPattern.MatchString(a.hash) || !uuidPattern.MatchString(owner) ||
+			!hashPattern.MatchString(name) || a.key != "originals/"+owner+"/"+name[:2]+"/"+name {
 			rows.Close()
 			return nil, nil, failure("invalid_asset", "An original has an invalid storage key.")
 		}
@@ -265,7 +286,7 @@ func (w worker) backup(ctx context.Context, job Job, r repository, current strin
 		if err := writeInventory(inventoryPath, inventory); err != nil {
 			return err
 		}
-		sizes := make(map[string]int64, len(inventory)+len(extra)+3)
+		sizes := make(map[string]int64, len(inventory)+len(extra)+4)
 		for _, path := range append([]string{dump, hashPath, inventoryPath}, extra...) {
 			info, err := os.Lstat(path)
 			if err != nil || !info.Mode().IsRegular() {
@@ -278,6 +299,11 @@ func (w worker) backup(ctx context.Context, job Job, r repository, current strin
 				sizes[a.source] = a.size
 			}
 		}
+		kit, err := recoveryKitInfo()
+		if err != nil {
+			return err
+		}
+		sizes[recoveryKit] = kit.Size()
 		if err := writeSourceList(list, sizes); err != nil {
 			return err
 		}

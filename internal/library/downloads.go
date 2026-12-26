@@ -170,8 +170,12 @@ func (api *API) serveDownload(w http.ResponseWriter, r *http.Request, principal 
 	archive := zip.NewWriter(writer)
 	used := map[string]int{}
 	for _, item := range items {
-		file, err := api.volumes.Open(item.StorageKey)
+		file, err := api.volumes.OpenOriginal(item.StorageKey, item.OwnerID, api.mediaKey)
 		if err != nil {
+			return
+		}
+		if file.Size() != item.ByteSize {
+			file.Close()
 			return
 		}
 		header := &zip.FileHeader{Name: uniqueArchiveName(item.OriginalFilename, used), Method: zip.Store, Modified: item.TakenAt}

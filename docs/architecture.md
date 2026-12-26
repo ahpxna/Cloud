@@ -94,21 +94,30 @@ state, but every attempt and offset change is appended to `upload_events`.
 2. tusd writes only to a staging directory. Concurrent operations on one upload
    use the upstream file locker.
 3. Completion changes state to `RECEIVED`; it does not create a visible asset.
-4. The verifier reads the stored original from disk and computes SHA-256 again.
-5. A mismatch moves the data to quarantine and records `CHECKSUM_MISMATCH`.
-6. A match causes the file and staging directory to be `fsync`ed.
-7. The verifier creates a same-filesystem hard link at the immutable destination
-   without replacing an existing object, `fsync`s the destination directory,
-   then unlinks staging. If the destination already exists, its bytes are
-   re-hashed before it is accepted.
-8. A PostgreSQL transaction inserts the asset and changes the upload to
-   `AVAILABLE`. If the database commit fails after the rename, a reconciler
-   finds and repairs the orphan; files are never overwritten.
+4. The verifier hashes the staged plaintext and moves a mismatch to quarantine
+   with `CHECKSUM_MISMATCH`.
+5. The verifier streams the staged bytes into an encrypted temporary file on
+   the selected drive. It verifies plaintext size and SHA-256 again, records
+   the encrypted size and SHA-256, and syncs the file.
+6. A same-filesystem hard link publishes the encrypted original without
+   replacing any destination. The verifier syncs the affected directories.
+7. A PostgreSQL transaction records the original and marks it `AVAILABLE`.
+   If publication succeeds before the transaction commits, the reconciler
+   authenticates and hashes the existing file before accepting it. It
+   removes staging after the transaction succeeds.
 
-The storage key is scoped to the owner, for example:
+Originals, displays and thumbnails are encrypted for their owner. Staging
+and quarantine contain temporary plaintext and depend on host disk
+encryption. The gateway holds the media key. The mover, scrub and backup
+verify encrypted bytes using the recorded size and hash.
+
+On a Linux host, install the file at `MEDIA_KEY_HOST_PATH` with mode `0600`
+and ownership matching the gateway's runtime UID (`PHOTO_UID`, default `1000`).
+
+The storage key uses a keyed name derived from the owner's content hash.
 
 ```text
-originals/<owner_uuid>/<first-two-hex>/<full-sha256>.<safe-extension>
+originals/<owner_uuid>/<first-two-hex>/<keyed-name>
 ```
 
 Cross-user deduplication is deliberately excluded because it creates privacy

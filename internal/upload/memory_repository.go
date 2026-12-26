@@ -301,7 +301,7 @@ func (r *MemoryRepository) MarkCommitting(ctx context.Context, id, storageKey st
 	return nil
 }
 
-func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error {
+func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash, storedHash [32]byte, storedSize int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	session, ok := r.sessions[id]
@@ -320,8 +320,8 @@ func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey, vo
 	session.VerificationClaim = ""
 	for assetID, asset := range r.assets {
 		if asset.OwnerID == session.OwnerID && subtle.ConstantTimeCompare(asset.ContentSHA256[:], hash[:]) == 1 {
-			if asset.StorageKey != storageKey {
-				return fmt.Errorf("duplicate digest has inconsistent storage key: %w", ErrInvalidState)
+			if asset.StorageKey != storageKey || asset.storedSHA256 != storedHash || asset.storedSize != storedSize {
+				return fmt.Errorf("duplicate digest has inconsistent stored original: %w", ErrInvalidState)
 			}
 			asset.Volume = volume
 			r.assets[assetID] = asset
@@ -344,6 +344,8 @@ func (r *MemoryRepository) MarkAvailable(ctx context.Context, id, storageKey, vo
 		ByteSize:         session.ExpectedSize,
 		ContentSHA256:    hash,
 		CreatedAt:        time.Now().UTC(),
+		storedSHA256:     storedHash,
+		storedSize:       storedSize,
 	}
 	session.AssetID = assetID
 	r.sessions[id] = session

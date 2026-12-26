@@ -65,7 +65,7 @@ func (s *PostgresStore) ObserveVolume(ctx context.Context, name string, total, f
 
 func (s *PostgresStore) VolumeUsage(ctx context.Context) (map[string]Usage, error) {
 	rows, err := s.pool.Query(ctx, `
-        SELECT volume, count(*), COALESCE(sum(byte_size), 0)::bigint
+        SELECT volume, count(*), COALESCE(sum(stored_size), 0)::bigint
         FROM assets WHERE deleted_at IS NULL GROUP BY volume`)
 	if err != nil {
 		return nil, err
@@ -96,12 +96,11 @@ type File struct {
 // Leftover is a copy that assets.volume does not point at.
 type Leftover struct {
 	AssetID string
+	OwnerID string
 	Volume  string
 	Key     string
 	Hash    [32]byte
 	Size    int64
-	// Live is the drive of the live photo with the same content, or "".
-	Live string
 }
 
 // MoveStore records moves so a crash never loses track of a copy.
@@ -110,16 +109,15 @@ type MoveStore interface {
 	LargestFiles(ctx context.Context, volume string, maxBytes int64, skip []string, limit int) ([]File, error)
 	// LiveFile reloads a file; ok is false when it was deleted.
 	LiveFile(ctx context.Context, assetID string) (file File, ok bool, err error)
+	LiveFileByKey(ctx context.Context, ownerID, key string) (file File, ok bool, err error)
 	BeginMove(ctx context.Context, assetID, to string) error
 	// FinishMove makes the new copy the photo and the old one a leftover.
 	FinishMove(ctx context.Context, assetID, from, to string) error
 	Leftovers(ctx context.Context) ([]Leftover, error)
-	// Adopted points the live photo at a leftover copy after all.
-	AdoptLeftover(ctx context.Context, leftover Leftover) error
 	ForgetLeftover(ctx context.Context, assetID, volume string) error
 }
 
-const fileColumns = `id::text, owner_id::text, storage_key, byte_size, content_sha256, volume`
+const fileColumns = `id::text, owner_id::text, storage_key, stored_size, stored_sha256, volume`
 
 func scanFile(row pgx.CollectableRow) (File, error) {
 	var file File
@@ -128,7 +126,7 @@ func scanFile(row pgx.CollectableRow) (File, error) {
 		return file, err
 	}
 	if len(hash) != len(file.Hash) {
-		return file, fmt.Errorf("asset %s has invalid content hash length", file.AssetID)
+		return file, fmt.Errorf("asset %s has invalid stored hash length", file.AssetID)
 	}
 	copy(file.Hash[:], hash)
 	return file, nil
@@ -140,8 +138,8 @@ func (s *PostgresStore) LargestFiles(ctx context.Context, volume string, maxByte
 	}
 	rows, err := s.pool.Query(ctx, `
         SELECT `+fileColumns+` FROM assets
-        WHERE volume = $1 AND deleted_at IS NULL AND byte_size <= $2 AND NOT id = ANY($3::uuid[])
-        ORDER BY byte_size DESC LIMIT $4`, volume, maxBytes, skip, limit)
+        WHERE volume = $1 AND deleted_at IS NULL AND stored_size <= $2 AND NOT id = ANY($3::uuid[])
+        ORDER BY stored_size DESC LIMIT $4`, volume, maxBytes, skip, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -149,8 +147,16 @@ func (s *PostgresStore) LargestFiles(ctx context.Context, volume string, maxByte
 }
 
 func (s *PostgresStore) LiveFile(ctx context.Context, assetID string) (File, bool, error) {
+	return s.oneLiveFile(ctx, `id = $1::uuid`, assetID)
+}
+
+func (s *PostgresStore) LiveFileByKey(ctx context.Context, ownerID, key string) (File, bool, error) {
+	return s.oneLiveFile(ctx, `owner_id = $1::uuid AND storage_key = $2`, ownerID, key)
+}
+
+func (s *PostgresStore) oneLiveFile(ctx context.Context, condition string, args ...any) (File, bool, error) {
 	rows, err := s.pool.Query(ctx, `
-        SELECT `+fileColumns+` FROM assets WHERE id = $1::uuid AND deleted_at IS NULL`, assetID)
+        SELECT `+fileColumns+` FROM assets WHERE deleted_at IS NULL AND `+condition, args...)
 	if err != nil {
 		return File{}, false, err
 	}
@@ -202,10 +208,8 @@ func Repoint(ctx context.Context, tx pgx.Tx, assetID, from, to string) error {
 
 func (s *PostgresStore) Leftovers(ctx context.Context) ([]Leftover, error) {
 	rows, err := s.pool.Query(ctx, `
-        SELECT leftover.asset_id::text, leftover.volume, asset.storage_key, asset.content_sha256, asset.byte_size,
-               COALESCE((SELECT live.volume FROM assets live
-                         WHERE live.owner_id = asset.owner_id AND live.storage_key = asset.storage_key
-                           AND live.deleted_at IS NULL), '')
+        SELECT leftover.asset_id::text, asset.owner_id::text, leftover.volume, asset.storage_key,
+               asset.stored_sha256, asset.stored_size
         FROM storage_leftovers leftover JOIN assets asset ON asset.id = leftover.asset_id
         ORDER BY leftover.created_at`)
 	if err != nil {
@@ -214,19 +218,15 @@ func (s *PostgresStore) Leftovers(ctx context.Context) ([]Leftover, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Leftover, error) {
 		var item Leftover
 		var hash []byte
-		if err := row.Scan(&item.AssetID, &item.Volume, &item.Key, &hash, &item.Size, &item.Live); err != nil {
+		if err := row.Scan(&item.AssetID, &item.OwnerID, &item.Volume, &item.Key, &hash, &item.Size); err != nil {
 			return item, err
 		}
 		if len(hash) != len(item.Hash) {
-			return item, fmt.Errorf("asset %s has invalid content hash length", item.AssetID)
+			return item, fmt.Errorf("asset %s has invalid stored hash length", item.AssetID)
 		}
 		copy(item.Hash[:], hash)
 		return item, nil
 	})
-}
-
-func (s *PostgresStore) AdoptLeftover(ctx context.Context, leftover Leftover) error {
-	return s.FinishMove(ctx, leftover.AssetID, leftover.Live, leftover.Volume)
 }
 
 func (s *PostgresStore) ForgetLeftover(ctx context.Context, assetID, volume string) error {

@@ -17,6 +17,7 @@ import (
 
 	"family-photo-cloud/internal/auth"
 	"family-photo-cloud/internal/media"
+	"family-photo-cloud/internal/vault"
 )
 
 // Previews are derived, replaceable JPEGs; originals are never touched. The
@@ -49,7 +50,7 @@ func (kind previewKind) path(mediaRoot, ownerID, assetID string) string {
 	if !safeID.MatchString(ownerID) || !safeID.MatchString(assetID) {
 		return ""
 	}
-	return filepath.Join(mediaRoot, kind.folder, ownerID, assetID+".jpg")
+	return filepath.Join(mediaRoot, kind.folder, ownerID, assetID)
 }
 
 func (kind previewKind) exists(mediaRoot, ownerID, assetID string) bool {
@@ -58,7 +59,7 @@ func (kind previewKind) exists(mediaRoot, ownerID, assetID string) bool {
 }
 
 // write replaces the file atomically.
-func (kind previewKind) write(mediaRoot, ownerID, assetID string, preview media.Preview) error {
+func (kind previewKind) write(ctx context.Context, key *vault.Key, mediaRoot, ownerID, assetID string, preview media.Preview) error {
 	path := kind.path(mediaRoot, ownerID, assetID)
 	if path == "" {
 		return os.ErrInvalid
@@ -66,16 +67,20 @@ func (kind previewKind) write(mediaRoot, ownerID, assetID string, preview media.
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	var jpegBytes bytes.Buffer
+	if err := preview.WriteJPEG(&jpegBytes, kind.quality); err != nil {
+		return err
+	}
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".preview-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temporary.Name())
-	if err := preview.WriteJPEG(temporary, kind.quality); err != nil {
+	if err := key.Encrypt(ctx, temporary, &jpegBytes, ownerID, int64(jpegBytes.Len())); err != nil {
 		temporary.Close()
 		return err
 	}
-	if err := temporary.Chmod(0o600); err != nil {
+	if err := temporary.Sync(); err != nil {
 		temporary.Close()
 		return err
 	}
@@ -118,18 +123,19 @@ func (api *API) servePreview(w http.ResponseWriter, r *http.Request, principal a
 		writeProblem(w, http.StatusNotFound, kind.name+"_missing", kind.name+" not generated yet")
 		return
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		writeProblem(w, http.StatusNotFound, kind.name+"_missing", kind.name+" not generated yet")
+	reader, err := api.mediaKey.Open(file, asset.OwnerID)
+	if err != nil {
+		file.Close()
+		writeProblem(w, http.StatusInternalServerError, "preview_read_failed", "could not read preview")
 		return
 	}
+	defer reader.Close()
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", previewCacheControl)
 	if asset.Hidden || asset.TrashedAt != nil {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	http.ServeContent(w, r, kind.name+".jpg", info.ModTime(), file)
+	http.ServeContent(w, r, kind.name+".jpg", reader.ModTime(), reader)
 }
 
 func (api *API) storeThumbnail(w http.ResponseWriter, r *http.Request, principal auth.Principal, assetID string) {
@@ -167,7 +173,7 @@ func (api *API) storeThumbnail(w http.ResponseWriter, r *http.Request, principal
 	}
 	pixels := image.NewRGBA(image.Rect(0, 0, config.Width, config.Height))
 	draw.Draw(pixels, pixels.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-	if err := thumbnailPreview.write(api.mediaRoot, asset.OwnerID, asset.ID, media.Preview{Image: pixels}); err != nil {
+	if err := thumbnailPreview.write(r.Context(), api.mediaKey, api.mediaRoot, asset.OwnerID, asset.ID, media.Preview{Image: pixels}); err != nil {
 		writeProblem(w, http.StatusInternalServerError, "thumbnail_store_failed", "could not store thumbnail")
 		return
 	}

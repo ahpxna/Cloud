@@ -101,8 +101,8 @@ type Repository interface {
 	BeginVerification(context.Context, string) (Session, error)
 	MarkVerified(context.Context, string, [32]byte) error
 	MarkCommitting(context.Context, string, string) error
-	// MarkAvailable takes the storage key and the drive that holds the bytes.
-	MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error
+	// MarkAvailable records the verified original and its stored representation.
+	MarkAvailable(ctx context.Context, id, storageKey, volume string, hash, storedHash [32]byte, storedSize int64) error
 	MarkQuarantineIntent(context.Context, string, [32]byte, string) error
 	MarkQuarantined(context.Context, string, [32]byte, string) error
 	MarkFailed(context.Context, string, string) error
@@ -155,6 +155,8 @@ type Asset struct {
 	ByteSize         int64
 	ContentSHA256    [32]byte
 	CreatedAt        time.Time
+	storedSHA256     [32]byte
+	storedSize       int64
 }
 
 func NewID() (string, error) {

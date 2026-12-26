@@ -105,6 +105,22 @@ fi
 }
 chmod 600 "$backup_key"
 
+media_key="${MEDIA_KEY_HOST_PATH:-$(current_value MEDIA_KEY_HOST_PATH)}"
+media_key="${media_key:-./.data/secrets/media-key}"
+mkdir -p "$(dirname "$media_key")"
+if [[ ! -e "$media_key" && ! -L "$media_key" ]]; then
+  media_value="$(openssl rand -base64 32)"
+  (set -o noclobber; printf '%s\n' "$media_value" > "$media_key") || {
+    echo 'Could not create the media key file.' >&2; exit 2;
+  }
+  unset media_value
+  echo "generated MEDIA_KEY_HOST_PATH"
+fi
+[[ -f "$media_key" && ! -L "$media_key" && -s "$media_key" ]] || {
+  echo 'The media key must be a nonempty regular file.' >&2; exit 2;
+}
+chmod 600 "$media_key"
+
 for setting in BACKUP_RCLONE_CONFIG_DIR BACKUP_WORK_DIR BACKUP_STATUS_DIR; do
   path="$(current_value "$setting")"
   case "$setting" in
