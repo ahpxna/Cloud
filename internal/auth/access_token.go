@@ -170,10 +170,15 @@ func (m *AccessTokenManager) VerifyUpload(raw string) (Principal, error) {
 	return Principal{UserID: claims.UserID, SessionID: claims.SessionID, UploadID: claims.UploadID}, nil
 }
 
-// View ticket kinds: a ticket for one never opens the other.
+// View ticket kinds: a ticket for one never opens another. The ticket's
+// subject ID is an asset ID, except for upload previews (an upload session
+// ID) and downloads (a server-side download selection ID).
 const (
-	ViewOriginal  = "original"
-	ViewThumbnail = "thumbnail"
+	ViewOriginal      = "original"
+	ViewThumbnail     = "thumbnail"
+	ViewDisplay       = "display"
+	ViewUploadPreview = "upload_preview"
+	ViewDownload      = "download"
 )
 
 type ViewClaims struct {
@@ -188,12 +193,12 @@ func (m *AccessTokenManager) IssueView(principal Principal, assetID, kind string
 	if principal.UserID == "" || principal.SessionID == "" || assetID == "" {
 		return "", errors.New("user, session, and asset IDs are required")
 	}
-	// Original tickets are short-lived. Thumbnail tickets may live a few hours
+	// Original tickets are short-lived. Preview tickets may live a few hours
 	// so they can be issued per hour and cached by the browser.
 	maxTTL := 30 * time.Minute
 	switch kind {
-	case ViewOriginal:
-	case ViewThumbnail:
+	case ViewOriginal, ViewUploadPreview, ViewDownload:
+	case ViewThumbnail, ViewDisplay:
 		maxTTL = 3 * time.Hour
 	default:
 		return "", errors.New("unknown view-ticket kind")

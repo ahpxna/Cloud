@@ -189,9 +189,13 @@ services:
       HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-2m}
       HTTP_ADDR: :8080
       CANONICAL_HOST: ${CANONICAL_HOST:-}
+      PHOTO_TIMEZONE: ${PHOTO_TIMEZONE:-}
     ports:
       - "127.0.0.1:${UPLOAD_GATEWAY_DEV_PORT:-8081}:8080"
     networks: [database, ingress]
+    # Rendering the largest photos takes up to 850 MB. A damaged file that
+    # needs more restarts the gateway instead of starving the whole host.
+    mem_limit: 2g
     volumes:
       # Staging, quarantine, and originals intentionally share one mount. This
       # is required for no-replace atomic commit semantics.
