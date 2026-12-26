@@ -15,8 +15,17 @@ jobs:
         with:
           go-version: "1.26.12"
           cache: true
-      - run: cp .env.example .env
-      - run: docker compose --profile gateway --profile edge --profile integrity --profile observability --profile audit config --quiet
+      - name: Check Compose configuration and media key mount
+        run: |
+          export MEDIA_KEY_HOST_PATH="$RUNNER_TEMP/media-key"
+          (umask 077; openssl rand -base64 32 > "$MEDIA_KEY_HOST_PATH")
+          docker compose --env-file .env.example --profile gateway --profile edge --profile integrity --profile observability --profile audit config --format json |
+            jq -e --arg path "$MEDIA_KEY_HOST_PATH" '
+              [.services | to_entries[] | .key as $service | .value.volumes[]?
+               | select(type == "object" and .source == $path)
+               | [$service, .target, .read_only, .bind.create_host_path]]
+              == [["upload-gateway", "/run/secrets/media-key", true, false]]
+            '
       - run: test -z "$(gofmt -l cmd internal)"
       - run: find scripts -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
       - run: go test -race ./...

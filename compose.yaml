@@ -178,6 +178,7 @@ services:
           create_host_path: false
       - ${BACKUP_RCLONE_CONFIG_DIR:-./.data/secrets/backup-rclone}:/run/rclone
       - ${BACKUP_WORK_DIR:-./.data/backup-work}:/backup-work
+      - ${RECOVERY_KIT_DIR:-./.data/recovery-kit}:/recovery-kit:ro
       - ${BACKUP_STATUS_DIR:-./.data/backup-status}:/backup-status
       - ${MANIFEST_OUTPUT_DIR:-./.data/manifests}:/manifests:ro
       - ${MANIFEST_PUBLIC_KEYRING_HOST_PATH:-./.data/secrets/manifest-public-keyring}:/run/trust/manifest-public-keyring:ro
@@ -234,6 +235,7 @@ services:
       UPLOAD_SESSION_CREATE_WINDOW: ${UPLOAD_SESSION_CREATE_WINDOW:-1m}
       MAX_UPLOAD_SESSION_CREATES_PER_WINDOW: ${MAX_UPLOAD_SESSION_CREATES_PER_WINDOW:-30}
       PHOTO_MEDIA_ROOT: /srv/media
+      MEDIA_KEY_FILE: /run/secrets/media-key
       PHOTO_VOLUMES_ALLOW_SAME_DISK: ${PHOTO_VOLUMES_ALLOW_SAME_DISK:-false}
       # Used only by the admin panel to manage family accounts.
       ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?set ADMIN_DB_PASSWORD in .env}
@@ -259,9 +261,13 @@ services:
     # needs more restarts the gateway instead of starving the whole host.
     mem_limit: 2g
     volumes:
-      # Staging, quarantine, and originals intentionally share one mount. This
-      # is required for no-replace atomic commit semantics.
       - ${PHOTO_MEDIA_HOST_ROOT:-./.data/media}:/srv/media
+      - type: bind
+        source: ${MEDIA_KEY_HOST_PATH:-./.data/secrets/media-key}
+        target: /run/secrets/media-key
+        read_only: true
+        bind:
+          create_host_path: false
       # Every folder below this one can be another photo drive.
       - type: bind
         source: ${PHOTO_VOLUMES_HOST_ROOT:-./.data/volumes}

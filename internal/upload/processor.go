@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"family-photo-cloud/internal/storage"
+	"family-photo-cloud/internal/vault"
 )
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
@@ -26,10 +26,9 @@ type Processor struct {
 	repository Repository
 	mediaRoot  string
 	volumes    *storage.Set
-	// content serializes, per owner and content hash, committing an upload
-	// and permanently deleting an asset, which touch the same
-	// content-addressed file. The writer lease guarantees a single gateway
-	// process, so an in-process lock is sufficient.
+	mediaKey   *vault.Key
+	// content serializes uploads, moves and purges by storage key. The writer
+	// lease guarantees a single gateway process.
 	content keyedMutex
 }
 
@@ -68,10 +67,6 @@ func (k *keyedMutex) lock(key string) func() {
 	}
 }
 
-func contentKey(ownerID string, hash [32]byte) string {
-	return ownerID + "/" + hex.EncodeToString(hash[:])
-}
-
 // CompletedTusUpload is reconstructed from tusd's durable FileInfo sidecar.
 // It closes the crash window between tusd acknowledging the final PATCH and
 // the gateway consuming its in-memory CompleteUploads notification.
@@ -108,16 +103,19 @@ type TusResourceInspection struct {
 }
 
 // NewProcessor keeps every original on the main drive.
-func NewProcessor(repository Repository, mediaRoot string) (*Processor, error) {
+func NewProcessor(repository Repository, mediaRoot string, mediaKey *vault.Key) (*Processor, error) {
 	volumes, err := storage.Open(context.Background(), storage.Config{MainRoot: mediaRoot})
 	if err != nil {
 		return nil, err
 	}
-	return NewVolumeProcessor(repository, volumes)
+	return NewVolumeProcessor(repository, volumes, mediaKey)
 }
 
 // NewVolumeProcessor spreads originals over the drives in volumes.
-func NewVolumeProcessor(repository Repository, volumes *storage.Set) (*Processor, error) {
+func NewVolumeProcessor(repository Repository, volumes *storage.Set, mediaKey *vault.Key) (*Processor, error) {
+	if mediaKey == nil {
+		return nil, errors.New("media encryption key is required")
+	}
 	absolute := volumes.MainRoot()
 	for _, directory := range []string{
 		filepath.Join(absolute, ".staging", "tus"),
@@ -127,7 +125,7 @@ func NewVolumeProcessor(repository Repository, volumes *storage.Set) (*Processor
 			return nil, fmt.Errorf("create media directory: %w", err)
 		}
 	}
-	return &Processor{repository: repository, mediaRoot: absolute, volumes: volumes}, nil
+	return &Processor{repository: repository, mediaRoot: absolute, volumes: volumes, mediaKey: mediaKey}, nil
 }
 
 func (p *Processor) StagingDirectory() string {
@@ -238,62 +236,52 @@ func (p *Processor) Process(ctx context.Context, id string) error {
 	if !safeID.MatchString(session.ID) || !safeID.MatchString(session.OwnerID) {
 		return p.fail(ctx, session.ID, "unsafe_storage_identifier", errors.New("unsafe storage identifier"))
 	}
-	unlock := p.content.lock(contentKey(session.OwnerID, session.ClientSHA256))
+	storageKey, err := p.finalStorageKey(session)
+	if err != nil {
+		return p.fail(ctx, session.ID, "unsafe_storage_identifier", err)
+	}
+	if session.State == StateCommitting && session.FinalStorageKey != "" && session.FinalStorageKey != storageKey {
+		return fmt.Errorf("published storage key does not match upload: %w", vault.ErrWrongKey)
+	}
+	unlock := p.content.lock(storageKey)
 	defer unlock()
 
-	storageKey := finalStorageKey(session)
 	stagePath := filepath.Join(p.StagingDirectory(), session.ID)
 	// An identical file may already be on some drive.
 	volume, finalErr := p.volumes.Locate(storageKey)
+	target := ""
+	var original storage.StoredOriginal
+	if finalErr == nil {
+		original, finalErr = p.volumes.VerifyOriginal(ctx, volume, storageKey, session.OwnerID, p.mediaKey, session.ClientSHA256, session.ExpectedSize)
+		if finalErr != nil {
+			finalErr = fmt.Errorf("verify published original: %w", finalErr)
+			if volume == storage.Main || !errors.Is(finalErr, storage.ErrDamaged) {
+				return finalErr
+			}
+			target = storage.Main
+		}
+	} else if !errors.Is(finalErr, os.ErrNotExist) && !errors.Is(finalErr, storage.ErrDriveOffline) {
+		return finalErr
+	}
 	stored := finalErr == nil
-	sourcePath := stagePath
-	staged := true
-	if _, statErr := os.Stat(stagePath); errors.Is(statErr, os.ErrNotExist) {
-		staged = false
-		switch {
-		case stored:
-			if sourcePath, err = p.volumes.Path(volume, storageKey); err != nil {
-				return err
-			}
-		case errors.Is(finalErr, os.ErrNotExist):
-			return p.recoverQuarantine(ctx, session)
-		case errors.Is(finalErr, storage.ErrDriveOffline):
-			return finalErr // tried again once the drive is back
-		default:
-			return p.fail(ctx, session.ID, "destination_stat_failed", finalErr)
-		}
-	} else if statErr != nil {
-		return p.fail(ctx, session.ID, "staging_stat_failed", statErr)
-	}
 
-	observedHash, observedSize, err := hashAndSync(ctx, sourcePath)
-	if err != nil {
-		return p.fail(ctx, session.ID, "content_read_failed", err)
-	}
-	if observedSize != session.ExpectedSize || !bytes.Equal(observedHash[:], session.ClientSHA256[:]) {
-		if !staged && volume != storage.Main {
-			return p.fail(ctx, session.ID, "content_missing", storage.ErrDamaged)
+	observedHash := session.ClientSHA256
+	if _, statErr := os.Stat(stagePath); statErr == nil {
+		var observedSize int64
+		observedHash, observedSize, err = hashAndSync(ctx, stagePath)
+		if err != nil {
+			return p.fail(ctx, session.ID, "content_read_failed", err)
 		}
-		if session.State != StateQuarantining {
-			if err := p.repository.MarkQuarantineIntent(ctx, session.ID, observedHash, "sha256_or_size_mismatch"); err != nil {
-				return err
-			}
+		if observedSize != session.ExpectedSize || observedHash != session.ClientSHA256 {
+			return p.quarantine(ctx, session, stagePath, observedHash, observedSize)
 		}
-		quarantinePath := filepath.Join(
-			p.mediaRoot, ".quarantine", session.ID+"."+hex.EncodeToString(observedHash[:8])+".bad",
-		)
-		if err := quarantineWithoutReplace(ctx, sourcePath, quarantinePath, observedHash, observedSize); err != nil {
-			// Keep state=quarantining and the verifier fence. Reconciliation can
-			// safely retry the idempotent filesystem mutation.
-			return fmt.Errorf("quarantine_move_failed: %w", err)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return p.fail(ctx, session.ID, "staging_stat_failed", statErr)
+	} else if !stored {
+		if !errors.Is(finalErr, os.ErrNotExist) {
+			return finalErr
 		}
-		if err := syncDirectory(filepath.Dir(quarantinePath)); err != nil {
-			return fmt.Errorf("quarantine_sync_failed: %w", err)
-		}
-		if err := p.repository.MarkQuarantined(ctx, session.ID, observedHash, "sha256_or_size_mismatch"); err != nil {
-			return err
-		}
-		return ErrChecksumMismatch
+		return p.recoverQuarantine(ctx, session)
 	}
 
 	if session.State == StateVerifying {
@@ -305,18 +293,19 @@ func (p *Processor) Process(ctx context.Context, id string) error {
 		return err
 	}
 
-	if staged {
-		if volume, err = p.commit(ctx, session, stagePath, volume, storageKey, observedHash); err != nil {
+	if !stored {
+		volume, original, err = p.volumes.CommitOriginal(ctx, target, stagePath, storageKey, session.OwnerID, p.mediaKey, observedHash, session.ExpectedSize)
+		if err != nil {
 			// Stay COMMITTING. Reconciliation can safely retry because an
 			// existing original is never replaced.
 			return fmt.Errorf("durable_commit_move_failed: %w", err)
 		}
 	}
-	if err := p.repository.MarkAvailable(ctx, session.ID, storageKey, volume, observedHash); err != nil {
+	if err := p.repository.MarkAvailable(ctx, session.ID, storageKey, volume, observedHash, original.SHA256, original.Size); err != nil {
 		return err
 	}
 	if !stored {
-		p.volumes.Stored(volume, observedSize)
+		p.volumes.Stored(volume, original.Size)
 	}
 
 	// The TUS sidecar is no longer authoritative after the database commit.
@@ -337,30 +326,23 @@ func (p *Processor) removeStaged(id string) error {
 	return nil
 }
 
-// commit puts a verified upload under its storage key and names the drive. A
-// drive that fails is passed over: the bytes are on the main drive already.
-// On another drive the staged bytes stay until the database knows the copy.
-func (p *Processor) commit(ctx context.Context, session Session, stagePath, volume, storageKey string, hash [32]byte) (string, error) {
-	if volume == "" {
-		volume = p.volumes.Place(session.ExpectedSize)
+func (p *Processor) quarantine(ctx context.Context, session Session, path string, hash [32]byte, size int64) error {
+	if session.State != StateQuarantining {
+		if err := p.repository.MarkQuarantineIntent(ctx, session.ID, hash, "sha256_or_size_mismatch"); err != nil {
+			return err
+		}
 	}
-	if volume != storage.Main {
-		source, err := os.Open(stagePath)
-		if err != nil {
-			return "", err
-		}
-		err = p.volumes.CopyIn(ctx, source, volume, storageKey, session.ID, hash, session.ExpectedSize, nil)
-		source.Close()
-		if err == nil {
-			return volume, nil
-		}
-		if ctx.Err() != nil {
-			return "", err
-		}
-		slog.Warn("photo drive failed; keeping the photo on the main drive", "drive", volume, "upload_id", session.ID, "error", err)
+	destination := filepath.Join(p.mediaRoot, ".quarantine", session.ID+"."+hex.EncodeToString(hash[:8])+".bad")
+	if err := quarantineWithoutReplace(ctx, path, destination, hash, size); err != nil {
+		return fmt.Errorf("quarantine_move_failed: %w", err)
 	}
-	finalPath := filepath.Join(p.mediaRoot, filepath.FromSlash(storageKey))
-	return storage.Main, commitWithoutReplace(ctx, stagePath, finalPath, hash, session.ExpectedSize)
+	if err := syncDirectory(filepath.Dir(destination)); err != nil {
+		return fmt.Errorf("quarantine_sync_failed: %w", err)
+	}
+	if err := p.repository.MarkQuarantined(ctx, session.ID, hash, "sha256_or_size_mismatch"); err != nil {
+		return err
+	}
+	return ErrChecksumMismatch
 }
 
 func (p *Processor) recoverQuarantine(ctx context.Context, session Session) error {
@@ -399,12 +381,12 @@ func (p *Processor) fail(ctx context.Context, id, code string, cause error) erro
 	return fmt.Errorf("%s: %w", code, cause)
 }
 
-func finalStorageKey(session Session) string {
-	hash := hex.EncodeToString(session.ClientSHA256[:])
-	// Physical object identity is content-addressed and intentionally does not
-	// contain a client-supplied extension. Database uniqueness is per owner and
-	// digest, so extension-based paths would otherwise create orphan duplicates.
-	return filepath.ToSlash(filepath.Join("originals", session.OwnerID, hash[:2], hash))
+func (p *Processor) finalStorageKey(session Session) (string, error) {
+	name, err := p.mediaKey.Name(session.OwnerID, session.ClientSHA256)
+	if err != nil {
+		return "", err
+	}
+	return "originals/" + session.OwnerID + "/" + name[:2] + "/" + name, nil
 }
 
 // Expire deletes only a durably incomplete TUS resource. A complete final
@@ -609,31 +591,6 @@ func quarantineWithoutReplace(ctx context.Context, source, destination string, e
 	return verifyDestination()
 }
 
-func commitWithoutReplace(ctx context.Context, source, destination string, expectedHash [32]byte, expectedSize int64) error {
-	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return err
-	}
-	if err := os.Link(source, destination); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("create no-replace durable link: %w", err)
-		}
-		hash, size, verifyErr := hashAndSync(ctx, destination)
-		if verifyErr != nil {
-			return fmt.Errorf("verify existing destination: %w", verifyErr)
-		}
-		if size != expectedSize || !bytes.Equal(hash[:], expectedHash[:]) {
-			return errors.New("existing destination failed integrity verification")
-		}
-	}
-	if err := syncDirectory(filepath.Dir(destination)); err != nil {
-		return err
-	}
-	if err := os.Remove(source); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return syncDirectory(filepath.Dir(source))
-}
-
 func syncDirectory(directory string) error {
 	handle, err := os.Open(directory)
 	if err != nil {
@@ -767,7 +724,7 @@ func (p *Processor) Purge(ctx context.Context, store PurgeStore, ownerID, assetI
 	if !safeID.MatchString(candidate.ID) || !safeID.MatchString(candidate.OwnerID) {
 		return ErrUploadResourceInconsistent
 	}
-	unlock := p.content.lock(contentKey(candidate.OwnerID, candidate.ContentSHA256))
+	unlock := p.content.lock(candidate.StorageKey)
 	defer unlock()
 	original, err := p.volumes.Path(candidate.Volume, candidate.StorageKey)
 	if err != nil {
@@ -809,7 +766,7 @@ func (p *Processor) Purge(ctx context.Context, store PurgeStore, ownerID, assetI
 	}
 	_ = syncDirectory(filepath.Dir(holding))
 	if moved {
-		p.volumes.Stored(candidate.Volume, -candidate.ByteSize)
+		p.volumes.Stored(candidate.Volume, -candidate.StoredSize)
 	}
 	return nil
 }
@@ -825,7 +782,7 @@ func (p *Processor) removePreviews(assetID string) error {
 			if !owner.IsDir() {
 				continue
 			}
-			err := os.Remove(filepath.Join(p.mediaRoot, folder, owner.Name(), assetID+".jpg"))
+			err := os.Remove(filepath.Join(p.mediaRoot, folder, owner.Name(), assetID))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("delete purged preview: %w", err)
 			}
@@ -896,7 +853,7 @@ func (p *Processor) finishPurge(ctx context.Context, store PurgeStore, volume, p
 		return err
 	}
 	// A purge that is still running holds this lock.
-	unlock := p.keyLock(key)
+	unlock := p.content.lock(key)
 	defer unlock()
 	_, live, found, err := store.AssetStorage(ctx, assetID)
 	if err != nil {

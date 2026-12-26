@@ -1,15 +1,19 @@
 package upload
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"family-photo-cloud/internal/vault"
 )
 
 const testOwnerID = "10000000-0000-4000-8000-000000000001"
@@ -25,7 +29,7 @@ func (s liveSweepStore) AssetStorage(context.Context, string) (string, bool, boo
 
 func TestSweepPreservesLiveOriginalOnStatError(t *testing.T) {
 	root := t.TempDir()
-	p, err := NewProcessor(NewMemoryRepository(), root)
+	p, err := NewProcessor(NewMemoryRepository(), root, testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +72,12 @@ func TestProcessorVerifiesAndCommitsOriginal(t *testing.T) {
 	if got.State != StateAvailable || got.ServerSHA256 == nil || *got.ServerSHA256 != got.ClientSHA256 {
 		t.Fatalf("unexpected committed session: %#v", got)
 	}
-	finalPath := filepath.Join(processor.mediaRoot, filepath.FromSlash(got.FinalStorageKey))
-	committed, err := os.ReadFile(finalPath)
+	file, err := processor.volumes.OpenOriginal(got.FinalStorageKey, got.OwnerID, processor.mediaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	committed, err := io.ReadAll(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,12 +122,19 @@ func TestProcessorRecoversWhenVerifiedDestinationAlreadyExists(t *testing.T) {
 	hash := sha256.Sum256(content)
 	repository := NewMemoryRepository()
 	processor, session := prepareReceivedSession(t, repository, content, hash, "video.MOV")
-	storageKey := finalStorageKey(session)
+	storageKey, err := processor.finalStorageKey(session)
+	if err != nil {
+		t.Fatal(err)
+	}
 	destination := filepath.Join(processor.mediaRoot, filepath.FromSlash(storageKey))
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(destination, content, 0o600); err != nil {
+	var encrypted bytes.Buffer
+	if err := processor.mediaKey.EncryptContent(t.Context(), &encrypted, bytes.NewReader(content), session.OwnerID, int64(len(content)), hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, encrypted.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,10 +230,51 @@ func TestProcessorDeduplicatesDifferentExtensionsToOneCanonicalObject(t *testing
 	}
 }
 
+func TestProcessorRestoresMissingOriginalOnReupload(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	content := []byte("restore the same original bytes")
+	hash := sha256.Sum256(content)
+	repository := NewMemoryRepository()
+	processor, first := prepareReceivedSession(t, repository, content, hash, "original.jpg")
+	if err := processor.Process(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, err := repository.SessionByID(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := repository.assets[first.AssetID]
+	path := filepath.Join(processor.mediaRoot, filepath.FromSlash(before.StorageKey))
+	if err := os.Rename(path, filepath.Join(t.TempDir(), "missing-original")); err != nil {
+		t.Fatal(err)
+	}
+
+	retry := stageReceivedSession(t, repository, processor, content, hash, "reupload.jpg")
+	if err := processor.Process(ctx, retry.ID); err != nil {
+		t.Fatal(err)
+	}
+	retry, err = repository.SessionByID(ctx, retry.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.State != StateAvailable || retry.AssetID != first.AssetID {
+		t.Fatalf("reupload state = %s, asset = %q, want available, asset %q", retry.State, retry.AssetID, first.AssetID)
+	}
+	restored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := repository.assets[retry.AssetID]
+	if after.storedSHA256 != before.storedSHA256 || sha256.Sum256(restored) != before.storedSHA256 || int64(len(restored)) != before.storedSize {
+		t.Fatal("restored bytes do not match the original stored hash and size")
+	}
+}
+
 func TestProcessorExpiresIncompleteSessionAndPermitsSameClientRetry(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +319,7 @@ func TestProcessorExpiresIncompleteSessionAndPermitsSameClientRetry(t *testing.T
 func TestCompletedTusUploadsFindsDurableFinalByteAfterEventLoss(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +368,7 @@ func TestCompletedTusUploadsFindsDurableFinalByteAfterEventLoss(t *testing.T) {
 func TestResetForRetryRemovesOnlyIncompleteTusResource(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +426,7 @@ func TestVerificationFenceRejectsStaleWorkerTransition(t *testing.T) {
 func TestExpireReconcilesDurablyCompleteTusResource(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +473,7 @@ func TestExpireReconcilesDurablyCompleteTusResource(t *testing.T) {
 func TestResetForRetryReconcilesDurablyCompleteTusResource(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +513,7 @@ func TestResetForRetryReconcilesDurablyCompleteTusResource(t *testing.T) {
 func TestExpirePreservesInconsistentTusResource(t *testing.T) {
 	t.Parallel()
 	repository := NewMemoryRepository()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,10 +635,15 @@ func prepareReceivedSession(
 	filename string,
 ) (*Processor, Session) {
 	t.Helper()
-	processor, err := NewProcessor(repository, t.TempDir())
+	processor, err := NewProcessor(repository, t.TempDir(), testMediaKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return processor, stageReceivedSession(t, repository, processor, content, expectedHash, filename)
+}
+
+func stageReceivedSession(t *testing.T, repository *MemoryRepository, processor *Processor, content []byte, expectedHash [32]byte, filename string) Session {
+	t.Helper()
 	session, _, err := repository.CreateSession(context.Background(), CreateSessionInput{
 		OwnerID:          testOwnerID,
 		ClientAssetID:    filename,
@@ -609,5 +670,75 @@ func prepareReceivedSession(
 	if err != nil {
 		t.Fatal(err)
 	}
-	return processor, session
+	return session
+}
+
+func testMediaKey(t *testing.T) *vault.Key {
+	t.Helper()
+	key, err := vault.NewKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+type interruptedPublishRepository struct {
+	*MemoryRepository
+	interrupt error
+}
+
+func (r *interruptedPublishRepository) MarkAvailable(ctx context.Context, id, key, volume string, hash, storedHash [32]byte, size int64) error {
+	if r.interrupt != nil {
+		return r.interrupt
+	}
+	return r.MemoryRepository.MarkAvailable(ctx, id, key, volume, hash, storedHash, size)
+}
+
+func TestProcessorRecoversPublishBeforeMarkAvailable(t *testing.T) {
+	content := []byte("publish succeeded before the database commit")
+	repository := NewMemoryRepository()
+	processor, session := prepareReceivedSession(t, repository, content, sha256.Sum256(content), "interrupted.jpg")
+	interrupted := errors.New("database interrupted")
+	wrapper := &interruptedPublishRepository{MemoryRepository: repository, interrupt: interrupted}
+	processor.repository = wrapper
+	if err := processor.Process(t.Context(), session.ID); !errors.Is(err, interrupted) {
+		t.Fatalf("process error = %v, want interruption", err)
+	}
+	session, err := repository.SessionByID(t.Context(), session.ID)
+	if err != nil || session.State != StateCommitting {
+		t.Fatalf("after interruption: state=%s err=%v", session.State, err)
+	}
+	path := filepath.Join(processor.mediaRoot, filepath.FromSlash(session.FinalStorageKey))
+	published, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := processor.mediaKey
+	processor.mediaKey, err = vault.NewKey(bytes.Repeat([]byte{0xA5}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.Process(t.Context(), session.ID); !errors.Is(err, vault.ErrWrongKey) {
+		t.Fatalf("retry with wrong key: %v", err)
+	}
+	processor.mediaKey = key
+	if err := os.Remove(filepath.Join(processor.StagingDirectory(), session.ID)); err != nil {
+		t.Fatal(err)
+	}
+	wrapper.interrupt = nil
+	if err := processor.Process(t.Context(), session.ID); err != nil {
+		t.Fatal(err)
+	}
+	session, err = repository.SessionByID(t.Context(), session.ID)
+	if err != nil || session.State != StateAvailable {
+		t.Fatalf("after recovery: state=%s err=%v", session.State, err)
+	}
+	asset, err := repository.AssetByID(t.Context(), session.OwnerID, session.AssetID)
+	if err != nil || asset.storedSHA256 != sha256.Sum256(published) || asset.storedSize != int64(len(published)) {
+		t.Fatalf("stored metadata does not match published ciphertext: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, published) {
+		t.Fatalf("recovery changed the published ciphertext: %v", err)
+	}
 }

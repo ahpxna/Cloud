@@ -49,7 +49,7 @@ restore_verify() {
   local uuid='[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}'
   local drive='[a-z0-9][a-z0-9-]{0,30}'
   local prefix
-  restore_query "SELECT id, storage_key, encode(content_sha256,'hex'), byte_size
+  restore_query "SELECT id, storage_key, encode(stored_sha256,'hex'), stored_size
     FROM assets WHERE deleted_at IS NULL ORDER BY id" > "$target/asset-rows.tsv"
   cut -f 1-4 "$inventory" > "$target/inventory-rows.tsv"
   cmp -s "$target/asset-rows.tsv" "$target/inventory-rows.tsv" || {
@@ -62,8 +62,8 @@ restore_verify() {
   : > "$target/omitted-ids.tsv"
   while IFS=$'\t' read -r id storage_key expected_hex expected_size source; do
     [[ "$id" =~ ^$uuid$ && "$expected_hex" =~ ^[a-f0-9]{64}$ &&
-       "$storage_key" =~ ^originals/$uuid/${expected_hex:0:2}/$expected_hex$ &&
-       "$expected_size" =~ ^[0-9]+$ ]] || {
+       "$storage_key" =~ ^originals/$uuid/([a-f0-9]{2})/([a-f0-9]{64})$ &&
+       "${BASH_REMATCH[2]}" == "${BASH_REMATCH[3]:0:2}" && "$expected_size" =~ ^[1-9][0-9]*$ ]] || {
       echo 'Invalid original inventory entry.' >&2; return 1;
     }
     if [[ "$source" == '-' ]]; then

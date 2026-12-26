@@ -133,6 +133,10 @@ audit-export: env ## Export append-only upload events to JSONL + SHA-256
 connect-google-drive: ## Connect Google Drive with host rclone (HEADLESS=1 for remote authorization)
 	bash scripts/connect-google-drive.sh $(if $(filter 1,$(HEADLESS)),--headless,)
 
+.PHONY: media-recover
+media-recover: ## Decrypt originals offline with the media key
+	go run ./cmd/media-recover -media-root "$(MEDIA_ROOT)" -key "$(MEDIA_KEY_HOST_PATH)" -output "$(OUTPUT)"
+
 .PHONY: show-backup-key
 show-backup-key: ## Display the restic password for offline safekeeping
 	@source scripts/lib/load-env.sh; load_dotenv .env BACKUP_PASSWORD_HOST_PATH; \

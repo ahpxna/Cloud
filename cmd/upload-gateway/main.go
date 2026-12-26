@@ -26,7 +26,10 @@ import (
 	"family-photo-cloud/internal/settings"
 	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,6 +47,14 @@ func main() {
 }
 
 func run(logger *slog.Logger, level *slog.LevelVar, logs *admin.LogBuffer) error {
+	mediaKeyPath := os.Getenv("MEDIA_KEY_FILE")
+	if mediaKeyPath == "" {
+		return errors.New("MEDIA_KEY_FILE is required")
+	}
+	mediaKey, err := vault.LoadKey(mediaKeyPath)
+	if err != nil {
+		return fmt.Errorf("load MEDIA_KEY_FILE: %w", err)
+	}
 	key, err := decodeSecretEnv("ACCESS_TOKEN_HMAC_KEY_BASE64")
 	if err != nil {
 		return err
@@ -82,6 +93,9 @@ func run(logger *slog.Logger, level *slog.LevelVar, logs *admin.LogBuffer) error
 		return err
 	}
 	defer gatewayLease.Close()
+	if err := checkMediaKey(startupContext, pool, mediaKey.ID()); err != nil {
+		return err
+	}
 
 	maxUploadBytes, err := envInt64("TUS_MAX_UPLOAD_BYTES", 20<<30)
 	if err != nil {
@@ -222,6 +236,7 @@ func run(logger *slog.Logger, level *slog.LevelVar, logs *admin.LogBuffer) error
 		RefreshRetryEncryptionKey: refreshRetryEncryptionKey,
 		CanonicalHost:             os.Getenv("CANONICAL_HOST"),
 		Library:                   library.NewPostgresStore(pool),
+		MediaKey:                  mediaKey,
 		PhotoTimezone:             photoTimezone,
 		Volumes:                   volumes,
 		Moves:                     drives,
@@ -289,6 +304,25 @@ func run(logger *slog.Logger, level *slog.LevelVar, logs *admin.LogBuffer) error
 		}
 		return err
 	}
+}
+
+type mediaKeyDB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func checkMediaKey(ctx context.Context, db mediaKeyDB, id string) error {
+	if _, err := db.Exec(ctx, `INSERT INTO media_key_id (key_id) VALUES ($1) ON CONFLICT (singleton) DO NOTHING`, id); err != nil {
+		return fmt.Errorf("register media key ID: %w", err)
+	}
+	var recorded string
+	if err := db.QueryRow(ctx, `SELECT key_id FROM media_key_id WHERE singleton`).Scan(&recorded); err != nil {
+		return fmt.Errorf("read media key ID: %w", err)
+	}
+	if recorded != id {
+		return errors.New("MEDIA_KEY_FILE does not match the database media key ID")
+	}
+	return nil
 }
 
 // adminPool connects as the account administration role. Without its password

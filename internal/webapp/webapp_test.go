@@ -99,6 +99,9 @@ func TestEmbeddedAppIsCompleteAndConsistent(t *testing.T) {
 			t.Fatalf("%s is %d bytes; an empty or truncated file would ship a blank app", name, size)
 		}
 	}
+	if !strings.Contains(read("admin.js"), `recovery_kit_missing: "Thiếu bộ khôi phục đã mã hóa. Hãy chạy make recovery-kit trên máy chủ."`) {
+		t.Error("admin.js does not tell admins how to fix a missing recovery kit")
+	}
 	page := read("index.html")
 	icons := read("icons.js")
 	uses := func(name, text, pattern string, defined func(string) bool) {

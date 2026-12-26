@@ -518,7 +518,7 @@ func (r *PostgresRepository) MarkCommitting(ctx context.Context, id, storageKey 
 	return nil
 }
 
-func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash [32]byte) error {
+func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey, volume string, hash, storedHash [32]byte, storedSize int64) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -543,25 +543,28 @@ func (r *PostgresRepository) MarkAvailable(ctx context.Context, id, storageKey, 
 	err = tx.QueryRow(ctx, `
         INSERT INTO assets (
             owner_id, upload_session_id, storage_key, original_filename,
-            media_type, byte_size, content_sha256, volume
-        ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
+            media_type, byte_size, content_sha256, volume, stored_sha256, stored_size
+        ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
         ON CONFLICT (owner_id, content_sha256) WHERE deleted_at IS NULL DO NOTHING
         RETURNING id::text`,
 		session.OwnerID, session.ID, storageKey, session.OriginalFilename,
-		session.MediaType, session.ExpectedSize, hash[:], volume).Scan(&assetID)
+		session.MediaType, session.ExpectedSize, hash[:], volume, storedHash[:], storedSize).Scan(&assetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var existingStorageKey, existingVolume string
+		var existingStoredHash []byte
+		var existingStoredSize int64
 		err = tx.QueryRow(ctx, `
-            SELECT id::text, storage_key, volume FROM assets
+            SELECT id::text, storage_key, volume, stored_sha256, stored_size FROM assets
             WHERE owner_id = $1::uuid AND content_sha256 = $2 AND deleted_at IS NULL
-	            `, session.OwnerID, hash[:]).Scan(&assetID, &existingStorageKey, &existingVolume)
+            `, session.OwnerID, hash[:]).Scan(&assetID, &existingStorageKey, &existingVolume, &existingStoredHash, &existingStoredSize)
 		if err != nil {
 			return err
 		}
-		if existingStorageKey != storageKey || storageKey != session.FinalStorageKey {
-			return fmt.Errorf("deduplicated asset has inconsistent storage key: %w", ErrInvalidState)
+		if existingStorageKey != storageKey || storageKey != session.FinalStorageKey ||
+			!bytes.Equal(existingStoredHash, storedHash[:]) || existingStoredSize != storedSize {
+			return fmt.Errorf("deduplicated asset has inconsistent stored original: %w", ErrInvalidState)
 		}
-		// The copy just verified replaces one on a drive that is away or damaged.
+		// A verified copy can take over on another drive.
 		if existingVolume != volume {
 			if err := storage.Repoint(ctx, tx, assetID, existingVolume, volume); err != nil {
 				return err
@@ -908,41 +911,35 @@ func (r *PostgresRepository) MarkCancelled(ctx context.Context, id, ownerID stri
 
 // PurgeCandidate identifies a binned asset for permanent deletion.
 type PurgeCandidate struct {
-	ID            string
-	OwnerID       string
-	StorageKey    string
-	Volume        string
-	ByteSize      int64
-	ContentSHA256 [32]byte
+	ID         string
+	OwnerID    string
+	StorageKey string
+	Volume     string
+	StoredSize int64
 }
 
 // PurgeCandidate loads a live asset that is in Recently Deleted (and, when
 // trashedBefore is set, was binned before that time).
 func (r *PostgresRepository) PurgeCandidate(ctx context.Context, ownerID, assetID string, trashedBefore *time.Time) (PurgeCandidate, error) {
 	var candidate PurgeCandidate
-	var hash []byte
 	err := r.pool.QueryRow(ctx, `
-        SELECT id::text, owner_id::text, storage_key, volume, byte_size, content_sha256 FROM assets
+        SELECT id::text, owner_id::text, storage_key, volume, stored_size FROM assets
         WHERE id = $1::uuid AND owner_id = $2::uuid AND deleted_at IS NULL
           AND trashed_at IS NOT NULL AND ($3::timestamptz IS NULL OR trashed_at <= $3)`,
-		assetID, ownerID, trashedBefore).Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.ByteSize, &hash)
+		assetID, ownerID, trashedBefore).Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.StoredSize)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PurgeCandidate{}, ErrNotFound
 	}
 	if err != nil {
 		return PurgeCandidate{}, err
 	}
-	if len(hash) != 32 {
-		return PurgeCandidate{}, fmt.Errorf("asset %s has invalid content hash length", assetID)
-	}
-	copy(candidate.ContentSHA256[:], hash)
 	return candidate, nil
 }
 
 // ExpiredTrash lists assets on the named drives binned before cutoff, oldest first.
 func (r *PostgresRepository) ExpiredTrash(ctx context.Context, cutoff time.Time, drives []string, limit int) ([]PurgeCandidate, error) {
 	rows, err := r.pool.Query(ctx, `
-        SELECT id::text, owner_id::text, storage_key, volume, byte_size, content_sha256 FROM assets
+        SELECT id::text, owner_id::text, storage_key, volume, stored_size FROM assets
         WHERE deleted_at IS NULL AND trashed_at IS NOT NULL AND trashed_at <= $1 AND volume = ANY($2)
         ORDER BY trashed_at, id
         LIMIT $3`, cutoff, drives, limit)
@@ -953,14 +950,10 @@ func (r *PostgresRepository) ExpiredTrash(ctx context.Context, cutoff time.Time,
 	var candidates []PurgeCandidate
 	for rows.Next() {
 		var candidate PurgeCandidate
-		var hash []byte
-		if err := rows.Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.ByteSize, &hash); err != nil {
+		if err := rows.Scan(&candidate.ID, &candidate.OwnerID, &candidate.StorageKey, &candidate.Volume, &candidate.StoredSize); err != nil {
 			return nil, err
 		}
-		if len(hash) == 32 {
-			copy(candidate.ContentSHA256[:], hash)
-			candidates = append(candidates, candidate)
-		}
+		candidates = append(candidates, candidate)
 	}
 	return candidates, rows.Err()
 }

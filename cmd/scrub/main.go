@@ -87,7 +87,7 @@ func run() error {
 
 	started := time.Now().UTC()
 	rows, err := pool.Query(ctx, `
-        SELECT id::text, storage_key, volume, byte_size, content_sha256
+        SELECT id::text, storage_key, volume, stored_size, stored_sha256
         FROM assets
         WHERE deleted_at IS NULL
         ORDER BY id`)

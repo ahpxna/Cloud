@@ -49,6 +49,7 @@ func newDirectFixture(t *testing.T) *gatewayFixture {
 	mediaRoot := t.TempDir()
 	server, err := New(Config{
 		Repository:       repository,
+		MediaKey:         testMediaKey(t),
 		Tokens:           tokens,
 		MediaRoot:        mediaRoot,
 		MaxUploadBytes:   1 << 20,

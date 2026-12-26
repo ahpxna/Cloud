@@ -189,7 +189,7 @@ func Open(ctx context.Context, config Config) (*Set, error) {
 }
 
 func prepare(root string) error {
-	for _, folder := range []string{originals, purging} {
+	for _, folder := range []string{originals, incoming, purging} {
 		if err := os.MkdirAll(filepath.Join(root, folder), 0o700); err != nil {
 			return err
 		}
@@ -503,8 +503,8 @@ func (s *Set) Holding(name string) (string, error) {
 	return filepath.Join(volume.root, purging), nil
 }
 
-// Open opens a file on whichever drive has it.
-func (s *Set) Open(key string) (*os.File, error) {
+// open opens a file on whichever drive has it.
+func (s *Set) open(key string) (*os.File, error) {
 	var file *os.File
 	err := s.find(key, func(_, path string) error {
 		opened, err := os.Open(path)
@@ -553,13 +553,13 @@ func (s *Set) find(key string, try func(name, path string) error) error {
 			}
 		}
 	}
+	if failure != nil {
+		return failure
+	}
 	for _, volume := range s.Volumes() {
 		if _, err := s.verify(volume.Name); err != nil {
 			return ErrDriveOffline
 		}
-	}
-	if failure != nil {
-		return failure
 	}
 	return fs.ErrNotExist
 }
@@ -588,7 +588,7 @@ func (s *Set) allBytes() int64 {
 }
 
 // Place chooses the drive for a new original: the least full one with room.
-// The bytes are already on the main drive, so that is always possible.
+// Return Main as a fallback when no drive has room.
 func (s *Set) Place(size int64) string {
 	strategy := s.config.Policy().Strategy
 	s.mu.Lock()
@@ -598,11 +598,7 @@ func (s *Set) Place(size int64) string {
 		if !volume.Online || volume.State != Active {
 			continue
 		}
-		needed := size
-		if volume.Name == Main {
-			needed = 0
-		}
-		if room(volume) < needed {
+		if room(volume) < size {
 			continue
 		}
 		if value, _ := load(volume, strategy, s.allBytes()); value < bestLoad {

@@ -111,6 +111,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON mfa_action_throttles TO photo_cloud_gate
 GRANT SELECT, INSERT, UPDATE ON upload_sessions TO photo_cloud_gateway;
 GRANT SELECT, INSERT, UPDATE ON upload_session_throttles TO photo_cloud_gateway;
 GRANT SELECT, INSERT ON assets TO photo_cloud_gateway;
+GRANT SELECT, INSERT ON media_key_id TO photo_cloud_gateway;
 -- Library curation and extracted capture metadata. Identity, content hash,
 -- storage key and size stay immutable for the gateway; a purge only
 -- tombstones the row (deleted_at) and assets can never be deleted.
@@ -219,6 +220,8 @@ BEGIN
      OR has_column_privilege('photo_cloud_gateway', 'assets', 'storage_key', 'UPDATE')
      OR has_column_privilege('photo_cloud_gateway', 'assets', 'owner_id', 'UPDATE')
      OR has_column_privilege('photo_cloud_gateway', 'assets', 'byte_size', 'UPDATE')
+     OR has_column_privilege('photo_cloud_gateway', 'assets', 'stored_sha256', 'UPDATE')
+     OR has_column_privilege('photo_cloud_gateway', 'assets', 'stored_size', 'UPDATE')
      OR has_table_privilege('photo_cloud_gateway', 'asset_events', 'UPDATE')
      OR has_table_privilege('photo_cloud_gateway', 'asset_events', 'DELETE')
      OR has_table_privilege('photo_cloud_gateway', 'upload_events', 'UPDATE')

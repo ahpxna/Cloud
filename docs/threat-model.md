@@ -18,9 +18,15 @@ Status: architecture baseline; update with implementation evidence.
 4. Application network, PostgreSQL, staging, media, and backup filesystems.
 5. Operator/admin access to the home host.
 
-Cloudflare can see MVP plaintext because it terminates TLS. Family users are
-isolated by application authorization, but the home-server operator can access
-original bytes. This is an explicit consequence of not using application E2EE.
+Cloudflare can see MVP plaintext because it terminates TLS. Application
+authorization isolates family users. The home-server operator can access the
+gateway and its media key.
+
+The gateway encrypts originals, displays and thumbnails for each owner.
+Staging and quarantine hold plaintext temporarily and depend on host disk
+encryption. Backups and integrity tools verify encrypted originals using
+their stored size and SHA-256. Keep the media key with the offline recovery
+credentials.
 
 ## Primary threats and controls
 

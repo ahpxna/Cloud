@@ -16,6 +16,7 @@ import (
 
 	"family-photo-cloud/internal/database"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 
 	"github.com/fergusstrange/embedded-postgres"
 	"github.com/jackc/pgx/v5"
@@ -99,7 +100,11 @@ func TestPostgresVerifiedCommitAndLibraryRead(t *testing.T) {
 	if err := repository.ClaimTusCreation(ctx, session.ID, ownerID, int64(len(content))); err != nil {
 		t.Fatal(err)
 	}
-	processor, err := upload.NewProcessor(repository, filepath.Join(root, "media"))
+	key, err := vault.NewKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor, err := upload.NewProcessor(repository, filepath.Join(root, "media"), key)
 	if err != nil {
 		t.Fatal(err)
 	}

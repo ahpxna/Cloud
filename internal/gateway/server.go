@@ -16,6 +16,7 @@ import (
 	"family-photo-cloud/internal/library"
 	"family-photo-cloud/internal/storage"
 	"family-photo-cloud/internal/upload"
+	"family-photo-cloud/internal/vault"
 	"family-photo-cloud/internal/webapp"
 
 	"github.com/tus/tusd/v2/pkg/filelocker"
@@ -30,6 +31,7 @@ type Config struct {
 	Accounts                  account.Repository
 	Tokens                    *auth.AccessTokenManager
 	MediaRoot                 string
+	MediaKey                  *vault.Key
 	MaxUploadBytes            int64
 	ChunkBytes                int64
 	VerificationJobs          int
@@ -145,7 +147,7 @@ func New(config Config) (*Server, error) {
 		}
 		config.Volumes = volumes
 	}
-	processor, err := upload.NewVolumeProcessor(config.Repository, config.Volumes)
+	processor, err := upload.NewVolumeProcessor(config.Repository, config.Volumes, config.MediaKey)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +254,7 @@ func New(config Config) (*Server, error) {
 		}
 	}
 	if config.Library != nil {
-		maintenance := &library.Maintenance{Store: config.Library, Volumes: config.Volumes, Location: config.PhotoTimezone, Logger: config.Logger}
+		maintenance := &library.Maintenance{Store: config.Library, Volumes: config.Volumes, MediaKey: config.MediaKey, Location: config.PhotoTimezone, Logger: config.Logger}
 		server.wg.Add(1)
 		go func() {
 			defer server.wg.Done()
@@ -527,7 +529,7 @@ func New(config Config) (*Server, error) {
 	if !ok {
 		return nil, errors.New("repository must implement asset reads")
 	}
-	libraryAPI, err := library.NewAPI(assetRepository, config.MediaRoot)
+	libraryAPI, err := library.NewAPI(assetRepository, config.MediaRoot, config.MediaKey)
 	if err != nil {
 		return nil, err
 	}

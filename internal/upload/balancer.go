@@ -2,13 +2,12 @@ package upload
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -240,19 +239,10 @@ func (b *Balancer) finishMoves(ctx context.Context) error {
 	return nil
 }
 
-// keyLock is the content lock of a stored file: originals/<owner>/<xx>/<hash>.
-func (p *Processor) keyLock(key string) func() {
-	parts := strings.Split(key, "/")
-	if len(parts) == 4 {
-		return p.content.lock(parts[1] + "/" + parts[3])
-	}
-	return p.content.lock(key)
-}
-
 // move copies a file to another drive, points the photo at the copy and then
 // deletes the old one, in that order.
 func (p *Processor) move(ctx context.Context, store storage.MoveStore, planned storage.File, to string, pace func(int)) error {
-	unlock := p.content.lock(planned.OwnerID + "/" + hex.EncodeToString(planned.Hash[:]))
+	unlock := p.content.lock(planned.Key)
 	defer unlock()
 	file, ok, err := store.LiveFile(ctx, planned.AssetID)
 	if err != nil {
@@ -274,10 +264,7 @@ func (p *Processor) move(ctx context.Context, store storage.MoveStore, planned s
 	if err := store.BeginMove(ctx, file.AssetID, to); err != nil {
 		return err
 	}
-	if err := p.volumes.CopyIn(ctx, source, to, file.Key, file.AssetID, file.Hash, file.Size, pace); err != nil {
-		if errors.Is(err, storage.ErrDamaged) {
-			_ = store.ForgetLeftover(ctx, file.AssetID, to)
-		}
+	if err := p.volumes.CopyIn(ctx, source, to, file.Key, file.Hash, file.Size, pace); err != nil {
 		return err
 	}
 	if err := store.FinishMove(ctx, file.AssetID, from, to); err != nil {
@@ -308,29 +295,39 @@ func (p *Processor) removeCopy(volume, key string) error {
 // discardLeftover deletes a copy the photo does not use. The copy the photo
 // does use is checked first; if that one is gone, the leftover takes over.
 func (p *Processor) discardLeftover(ctx context.Context, store storage.MoveStore, leftover storage.Leftover) error {
-	unlock := p.keyLock(leftover.Key)
+	unlock := p.content.lock(leftover.Key)
 	defer unlock()
-	if leftover.Live != "" && leftover.Live != leftover.Volume {
-		used, err := p.volumes.Path(leftover.Live, leftover.Key)
+	live, exists, err := store.LiveFileByKey(ctx, leftover.OwnerID, leftover.Key)
+	if err != nil {
+		return err
+	}
+	if exists && live.Volume == leftover.Volume {
+		return store.ForgetLeftover(ctx, leftover.AssetID, leftover.Volume)
+	}
+	if exists {
+		used, err := p.volumes.Path(live.Volume, live.Key)
 		if err != nil {
 			return err
 		}
-		spare, err := p.volumes.Path(leftover.Volume, leftover.Key)
-		if err != nil {
-			return err
-		}
-		if info, err := os.Stat(used); err != nil || info.Size() != leftover.Size {
-			hash, size, spareErr := hashAndSync(ctx, spare)
-			if spareErr != nil || size != leftover.Size || hash != leftover.Hash {
-				return errors.New("no complete copy of a moved photo was found")
+		if err := storage.CheckFile(ctx, used, live.Hash, live.Size); err != nil {
+			if live.Hash != leftover.Hash || live.Size != leftover.Size {
+				return err
 			}
-			return store.AdoptLeftover(ctx, leftover)
+			spare, err := p.volumes.Path(leftover.Volume, leftover.Key)
+			if err != nil {
+				return err
+			}
+			if err := storage.CheckFile(ctx, spare, live.Hash, live.Size); err != nil {
+				return fmt.Errorf("no complete copy of asset %s: %w", live.AssetID, err)
+			}
+			if err := store.FinishMove(ctx, live.AssetID, live.Volume, leftover.Volume); err != nil {
+				return err
+			}
+			return store.ForgetLeftover(ctx, leftover.AssetID, leftover.Volume)
 		}
 	}
-	if leftover.Live != leftover.Volume {
-		if err := p.removeCopy(leftover.Volume, leftover.Key); err != nil {
-			return err
-		}
+	if err := p.removeCopy(leftover.Volume, leftover.Key); err != nil {
+		return err
 	}
 	return store.ForgetLeftover(ctx, leftover.AssetID, leftover.Volume)
 }

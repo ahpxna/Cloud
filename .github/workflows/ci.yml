@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [gateway, admin, manifest, scrub, metrics-exporter, synthetic-probe, audit-export, migrate, session-maintenance, backup-worker]
+        target: [gateway, admin, manifest, scrub, metrics-exporter, synthetic-probe, audit-export, migrate, session-maintenance, backup-worker, media-recover]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build --pull --target ${{ matrix.target }} --tag family-photo-cloud:${{ matrix.target }} .

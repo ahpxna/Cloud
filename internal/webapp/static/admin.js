@@ -49,6 +49,7 @@ const backupProblems = {
   folder_missing: "Không thấy ổ sao lưu. Hãy cắm lại ổ.",
   google_config_missing: "Chưa kết nối Google Drive.",
   key_missing: "Thiếu file mật khẩu sao lưu trên máy chủ.",
+  recovery_kit_missing: "Thiếu bộ khôi phục đã mã hóa. Hãy chạy make recovery-kit trên máy chủ.",
   same_disk: "Ổ sao lưu trùng với ổ chứa ảnh. Hỏng ổ thì mất cả hai, hãy chọn ổ khác.",
   drive_offline: "Có ổ ảnh đang không cắm nên chưa sao lưu đủ.",
   asset_missing: "Có ảnh bị thiếu file. Vào Gỡ lỗi → Kiểm tra file ảnh.",
@@ -672,8 +673,8 @@ function uploadRow(upload) {
 
 function checkCard(check) {
   const start = (button) => adminDo(button, () => adminChange("check", "POST"), "Bắt đầu kiểm tra");
-  const bad = check.missing + check.wrong_size;
-  let result = "Xem mọi ảnh có còn file gốc và đúng dung lượng không.";
+  const bad = check.missing + check.wrong_size + check.wrong_hash;
+  let result = "Kiểm tra từng file gốc để xác nhận file còn tồn tại, đúng dung lượng và khớp mã SHA-256.";
   if (check.running) result = "Đã xem " + check.done.toLocaleString("vi-VN") + " / " + check.total.toLocaleString("vi-VN") + " mục.";
   else if (check.error === "stopped") result = "Đã dừng giữa chừng.";
   else if (check.error) result = "Không kiểm tra hết được. Xem nhật ký.";
@@ -684,6 +685,7 @@ function checkCard(check) {
     adminFacts(
       check.missing ? adminFact("Thiếu file", String(check.missing), "bad") : null,
       check.wrong_size ? adminFact("Sai dung lượng", String(check.wrong_size), "bad") : null,
+      check.wrong_hash ? adminFact("Sai mã kiểm tra", String(check.wrong_hash), "bad") : null,
       check.offline ? adminFact("Nằm trên ổ chưa cắm", String(check.offline), "warn") : null),
     check.problems.length ? el("details", {}, el("summary", { text: "Mã các mục có vấn đề" }), el("pre", { class: "secret", text: check.problems.map((item) => item.asset + " · " + driveName(item.drive)).join("\n") })) : null,
     adminButtons(check.running ? adminButton("Dừng", (button) => adminDo(button, () => adminChange("check", "DELETE"))) : adminButton(check.finished_at ? "Kiểm tra lại" : "Kiểm tra", start)));
