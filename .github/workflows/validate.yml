@@ -23,7 +23,7 @@ jobs:
             jq -e --arg path "$MEDIA_KEY_HOST_PATH" '
               [.services | to_entries[] | .key as $service | .value.volumes[]?
                | select(type == "object" and .source == $path)
-               | [$service, .target, .read_only, .bind.create_host_path]]
+               | [$service, .target, .read_only, (.bind.create_host_path // false)]]
               == [["upload-gateway", "/run/secrets/media-key", true, false]]
             '
       - run: test -z "$(gofmt -l cmd internal)"
