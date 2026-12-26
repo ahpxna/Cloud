@@ -16,6 +16,7 @@
   <script src="icons.js" defer></script>
   <script src="viewer.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="setup.js" defer></script>
 </head>
 <body>
   <span id="offline" class="offline" hidden>Mất kết nối</span>
@@ -47,6 +48,24 @@
         <button type="submit" class="primary">Xác nhận</button>
         <p id="mfa-error" class="error" role="alert"></p>
       </form>
+    </section>
+
+    <!-- ================================================= first-time setup -->
+    <section id="view-setup" class="view setup" hidden>
+      <div id="setup-icon" class="setup-icon"></div>
+      <h1 id="setup-title"></h1>
+      <p id="setup-text"></p>
+      <p id="setup-share" class="setup-share" hidden>
+        <span data-icon="menu">Nút cạnh ô địa chỉ</span>
+        <span data-icon="share">Chia sẻ</span>
+        <span data-icon="down">Xem thêm</span>
+        <span data-icon="plus">Thêm vào Màn hình chính</span>
+      </p>
+      <p id="setup-error" class="error" role="alert"></p>
+      <a id="setup-go" class="primary button"></a>
+      <button id="setup-redo" class="text-button" hidden>Thêm lại phím tắt</button>
+      <button id="setup-later" class="text-button" hidden>Để sau</button>
+      <div id="setup-dots" class="setup-dots" aria-hidden="true"></div>
     </section>
 
     <!-- ========================================================== library -->
@@ -180,51 +199,17 @@
       </div>
       <div class="card">
         <h2>Gửi ảnh từ nút Chia sẻ</h2>
-        <p>Tạo một khoá cho Phím tắt trên điện thoại này. Khoá chỉ dùng để gửi ảnh lên, không xem được thư viện.</p>
-        <label>Tên điện thoại
-          <input id="key-name" maxlength="100" value="iPhone">
+        <p>Trong app Ảnh, chọn ảnh, bấm Chia sẻ rồi chọn <b>Family Cloud</b>.</p>
+        <button id="setup-open" class="primary">Cài phím tắt</button>
+      </div>
+      <div id="invite-card" class="card" hidden>
+        <h2>Mời người nhà</h2>
+        <p>Gửi một link. Người nhận bấm từng nút trên iPhone để cài Tailscale và mở kho ảnh.</p>
+        <label>Link mời của Tailscale (nếu người đó chưa có trong mạng)
+          <input id="invite-link" type="url" inputmode="url" autocomplete="off" placeholder="https://login.tailscale.com/…">
         </label>
-        <button id="create-key" class="primary">Tạo khoá cho Phím tắt</button>
-        <div id="new-key" hidden>
-          <p class="warn-text">Khoá chỉ hiện một lần. Sao chép ngay rồi dán vào Phím tắt.</p>
-          <code id="new-key-value" class="secret"></code>
-          <button id="copy-key" class="secondary">Sao chép khoá</button>
-          <p>Địa chỉ gửi ảnh:</p>
-          <code id="upload-url" class="secret"></code>
-          <button id="copy-url" class="secondary">Sao chép địa chỉ</button>
-          <p>Tạo Phím tắt <b>một lần</b> trên điện thoại này (tên hành động tiếng Anh để trong ngoặc, gõ vào ô tìm kiếm của app Phím tắt):</p>
-          <ol class="steps">
-            <li>Mở app <b>Phím tắt</b> → <b>+</b> → đặt tên <b>Ảnh nhà</b>. Bấm <b>ⓘ</b>: bật <b>Hiện trong Trang chia sẻ</b> (chọn loại <b>Ảnh</b> và <b>Phương tiện</b>) và <b>Thêm vào Màn hình chính</b>.</li>
-            <li>Thêm <b>Nếu</b> (If): <i>Đầu vào phím tắt</i> <b>có giá trị bất kỳ</b>.
-              <ul>
-                <li>Trong nhánh <b>Nếu</b>: <b>Đặt biến</b> (Set Variable) tên <code>Anh</code> = <i>Đầu vào phím tắt</i>.</li>
-                <li>Trong nhánh <b>Nếu không</b> (Otherwise): <b>Chọn từ menu</b> (Choose from Menu) với 3 mục:
-                  <ul>
-                    <li><b>Gửi ảnh lên</b>: <b>Chọn ảnh</b> (Select Photos), bật <b>Chọn nhiều</b> → <b>Đặt biến</b> <code>Anh</code> = <i>Ảnh</i>.</li>
-                    <li><b>Xem &amp; tải ảnh</b>: <b>Mở URL</b> (Open URLs) <code class="app-url" data-hash="library"></code> → <b>Dừng phím tắt này</b> (Stop This Shortcut).</li>
-                    <li><b>Tiến trình tải lên</b>: <b>Mở URL</b> <code class="app-url" data-hash="uploads"></code> → <b>Dừng phím tắt này</b>.</li>
-                  </ul>
-                </li>
-              </ul>
-            </li>
-            <li>Sau <b>Kết thúc Nếu</b>: <b>Lặp lại với mỗi</b> (Repeat with Each) mục trong <code>Anh</code>, bên trong thêm:
-              <ul>
-                <li><b>Tạo hash</b> (Generate Hash), kiểu <b>SHA256</b>, của <i>Mục lặp lại</i>.</li>
-                <li><b>Lấy tên</b> (Get Name) của <i>Mục lặp lại</i> → <b>Mã hoá URL</b> (URL Encode) kết quả đó.</li>
-                <li><b>Nhận nội dung của URL</b> (Get Contents of URL): dán <b>địa chỉ gửi ảnh</b> ở trên, Phương thức <b>POST</b>, Nội dung yêu cầu <b>Tệp</b> = <i>Mục lặp lại</i>, và 3 Tiêu đề:
-                  <ul>
-                    <li><code>Authorization</code> = <code>Bearer </code> + khoá ở trên (có một dấu cách sau Bearer)</li>
-                    <li><code>X-Content-SHA256</code> = <i>Hash</i></li>
-                    <li><code>X-File-Name</code> = <i>Văn bản đã mã hoá URL</i></li>
-                  </ul>
-                </li>
-              </ul>
-            </li>
-            <li>Sau vòng lặp: <b>Hiển thị thông báo</b> "Đã gửi ảnh lên Cloud".</li>
-            <li>Thử: mở <b>Ảnh</b> → chọn ảnh → nút Chia sẻ → <b>Ảnh nhà</b>. Rồi bấm biểu tượng Ảnh nhà trên màn hình chính → <b>Tiến trình tải lên</b> để xem.</li>
-          </ol>
-        </div>
-        <p id="key-error" class="error" role="alert"></p>
+        <button id="invite-send" class="primary">Gửi link cài đặt</button>
+        <p id="invite-error" class="error" role="alert"></p>
       </div>
       <div class="card">
         <h2>Xác thực 2 bước</h2>
@@ -268,10 +253,12 @@
       </div>
       <div class="card">
         <h2>Khoá đang dùng</h2>
+        <p class="muted small">Mỗi lần cài phím tắt tạo một khoá. Khoá chỉ gửi ảnh lên, không xem được thư viện.</p>
         <ul id="key-list" class="list"></ul>
+        <p id="key-error" class="error" role="alert"></p>
       </div>
       <div class="card">
-        <p class="muted browser-only">Mẹo: trong Safari bấm Chia sẻ → <b>Thêm vào MH chính</b> để mở như một app.</p>
+        <p class="muted browser-only">Mẹo: trong Safari bấm Chia sẻ → <b>Thêm vào Màn hình chính</b> để mở như một app.</p>
         <button id="logout" class="danger">Đăng xuất</button>
       </div>
     </section>

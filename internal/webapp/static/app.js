@@ -317,6 +317,7 @@ async function recount() {
 }
 
 const problemMessages = {
+  upload_key_limit: "Đã đủ 10 khoá. Vào Cài đặt → Khoá đang dùng, thu hồi khoá cũ rồi thử lại.",
   library_locked: "Album đã khoá. Hãy mở lại bằng mật khẩu.",
   library_lock_changed: "Trạng thái khoá đã đổi. Hãy mở lại album rồi thử lại.",
   invalid_credentials: "Mật khẩu không đúng.",
@@ -548,7 +549,7 @@ function go(hash) {
 
 function showView(name) {
   for (const view of document.querySelectorAll(".view")) view.hidden = view.id !== "view-" + name;
-  $("tabs").hidden = name === "login";
+  $("tabs").hidden = name === "login" || name === "setup";
 }
 
 function setTab(tab) {
@@ -560,6 +561,7 @@ function setTab(tab) {
 
 function showLogin() {
   clearInterval(uploadsTimer);
+  if (currentRoute.name === "setup") closeSetup();
   endSelection();
   closeViewer();
   closeSheet();
@@ -591,6 +593,7 @@ function route() {
   closeViewer();
   closeSheet();
   if (picking && !(next.name === "library")) cancelPicking();
+  if (currentRoute.name === "setup" && next.name !== "setup") closeSetup();
   endSelection();
   clearInterval(uploadsTimer);
   currentRoute = next;
@@ -627,6 +630,10 @@ function route() {
       showView("settings");
       loadSettings();
       break;
+    case "setup":
+      showView("setup");
+      openSetup(next.arg);
+      break;
     case "album":
     case "folder":
     case "smart":
@@ -655,6 +662,7 @@ function refreshActiveTab() {
   else if (name === "albums") loadAlbumsTab();
   else if (name === "shared") loadSharedTab();
   else if (name === "library") library.open();
+  else if (name === "setup") returnToSetup();
   else if (window.scrollY < 300) openCollectionRoute(currentRoute);
   checkActivity();
 }
@@ -2942,7 +2950,7 @@ async function submitLogin(event) {
   $("login-password").value = "";
   storeTokenResponse(await response.json());
   peopleCache = null;
-  route();
+  routeAfterLogin();
 }
 
 async function submitMFA(event) {
@@ -2968,7 +2976,7 @@ async function submitMFA(event) {
   $("mfa-code").value = "";
   storeTokenResponse(await response.json());
   peopleCache = null;
-  route();
+  routeAfterLogin();
 }
 
 function deviceName() {
@@ -3495,27 +3503,6 @@ async function refreshKeys() {
   }
 }
 
-async function createKey() {
-  $("key-error").textContent = "";
-  $("create-key").disabled = true;
-  try {
-    const body = await apiJSON("/v1/auth/upload-keys", "POST", { name: $("key-name").value.trim() || "iPhone" });
-    $("new-key-value").textContent = body.upload_key;
-    // One address for everything: POSTing a photo uploads it, opening it
-    // shows progress.
-    $("upload-url").textContent = location.origin + "/app/#uploads";
-    for (const link of document.querySelectorAll(".app-url")) {
-      link.textContent = location.origin + "/app/#" + link.dataset.hash;
-    }
-    $("new-key").hidden = false;
-    refreshKeys();
-  } catch (error) {
-    handleError(error, $("key-error"));
-  } finally {
-    $("create-key").disabled = false;
-  }
-}
-
 async function revokeKey(key) {
   if (!(await askConfirm("Thu hồi khoá \"" + key.name + "\"?", "Phím tắt trên máy đó sẽ không gửi ảnh được nữa.", "Thu hồi"))) return;
   try {
@@ -3740,9 +3727,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   $("save-name").addEventListener("click", saveDisplayName);
-  $("create-key").addEventListener("click", createKey);
-  $("copy-key").addEventListener("click", (event) => copyText("new-key-value", event.currentTarget));
-  $("copy-url").addEventListener("click", (event) => copyText("upload-url", event.currentTarget));
   $("logout").addEventListener("click", logout);
   $("mfa-start").addEventListener("click", startMFA);
   $("mfa-confirm").addEventListener("click", confirmMFA);

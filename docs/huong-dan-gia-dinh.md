@@ -5,16 +5,21 @@ Những chữ in đậm dưới đây là chữ trên giao diện.
 
 ## 1. Cài lần đầu trên iPhone
 
-1. Cài Tailscale từ App Store. Đăng nhập bằng tài khoản con đã mời.
-2. Trong Tailscale, chạm ảnh đại diện. Nhờ con đặt tự kết nối luôn bật cho cả Wi-Fi và mạng di động. Giữ Tailscale bật, kể cả sau khi khởi động lại máy.
-3. Mở Safari. Dán địa chỉ con gửi. Địa chỉ có dạng `https://<tên-máy>.<tailnet>.ts.net/app/`. Đây là mẫu; ba mẹ dùng địa chỉ đầy đủ con gửi.
-4. Bấm nút chia sẻ của Safari. Chọn **Thêm vào Màn hình chính** để có biểu tượng mở nhanh.
-5. Mở biểu tượng vừa thêm. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Đây là lần đăng nhập kho ảnh, riêng với Tailscale.
-6. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu theo hướng dẫn con đã cài. Bấm **Xác nhận**.
+Con gửi một link. Ba mẹ mở link đó bằng Safari trên iPhone, rồi bấm nút xanh ở mỗi màn hình. Làm xong một việc thì quay lại Safari, trang tự sang bước tiếp theo.
+
+1. **Tải Tailscale**: bấm **Mở App Store**, tải ứng dụng rồi quay lại Safari.
+2. **Vào mạng gia đình**: đăng nhập rồi nhận lời mời. Bước này chỉ có khi con gửi kèm lời mời.
+3. **Bật Tailscale**: mở Tailscale, đăng nhập đúng tài khoản vừa dùng, bật kết nối. iPhone hỏi thì chọn **Cho phép**. Kết nối xong, trang tự mở kho ảnh.
+4. Điền tài khoản kho ảnh con đã tạo vào **Email** và **Mật khẩu**. Bấm **Đăng nhập**. Tài khoản này riêng với Tailscale. Nếu thấy **Mã xác thực**, nhập mã từ ứng dụng Mật khẩu rồi bấm **Xác nhận**.
+5. **Gửi ảnh từ nút Chia sẻ**: bấm **Thêm phím tắt**. Trong ứng dụng Phím tắt, bấm **Thêm phím tắt**, chạm ô trống, chọn **Dán**, rồi bấm **Thêm phím tắt**. Mã đã được chép sẵn. Quay lại Safari.
+6. **Kết nối phím tắt**: bấm **Kết nối**. iPhone hỏi thì chọn **Cho phép**.
+7. **Đưa ra màn hình chính**: bấm nút cạnh ô địa chỉ của Safari → **Chia sẻ** → **Xem thêm** → **Thêm vào Màn hình chính**.
+
+Nhờ con mở Tailscale trên máy ba mẹ, chạm ảnh đại diện và đặt tự kết nối luôn bật cho cả Wi-Fi và mạng di động. Giữ Tailscale bật.
 
 Safari và biểu tượng trên màn hình chính lưu đăng nhập riêng. Ba mẹ có thể phải đăng nhập lại khi đổi cách mở.
 
-Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, rồi làm lại bước 3 đến 5. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
+Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn giữ biểu tượng → **Xoá dấu trang**, mở kho ảnh bằng Safari, làm lại bước 7 rồi đăng nhập lại. iPhone chỉ nhận giao diện mới của thanh trên cùng khi thêm lại biểu tượng. Ảnh trong kho không bị ảnh hưởng.
 
 ## 2. Gửi ảnh và video lên
 
@@ -27,12 +32,11 @@ Nếu biểu tượng được thêm từ trước ngày 26/12/2026: nhấn gi�
 
 ### Gửi từ nút chia sẻ của ứng dụng Ảnh
 
-1. Lần đầu, mở **Cài đặt** → **Tạo khoá cho Phím tắt**. Nhờ con làm cùng ba mẹ.
-2. Bấm **Sao chép khoá** và **Sao chép địa chỉ** khi cần. Nhờ con tạo Phím tắt **Ảnh nhà** theo các bước ngay trên màn hình. Khoá chỉ hiện một lần. Không gửi khoá cho người khác.
-3. Sau khi con cài xong, mở ứng dụng Ảnh trên iPhone. Chọn một ảnh để thử.
-4. Bấm nút chia sẻ. Chọn **Ảnh nhà**. Cho phép gửi nếu iPhone hỏi.
-5. Mở lại kho ảnh → **Tải lên**. Chờ **Đã sao lưu ✓**. Thông báo của Phím tắt chưa thay cho việc kiểm tra này.
-6. Những lần sau, ba mẹ làm lại từ bước 3. Có thể chọn nhiều ảnh hoặc video cùng lúc.
+1. Mở ứng dụng Ảnh trên iPhone. Chọn một hoặc nhiều ảnh, video.
+2. Bấm nút chia sẻ. Chọn **Family Cloud**. Lần đầu iPhone hỏi, chọn **Luôn cho phép**.
+3. Mở lại kho ảnh → **Tải lên**. Chờ **Đã sao lưu ✓**. Thông báo của Phím tắt chưa thay cho việc kiểm tra này.
+
+Chưa có **Family Cloud**, hoặc phím tắt báo lỗi: trong kho ảnh, mở **Cài đặt** → **Cài phím tắt** rồi làm theo màn hình. Nếu iPhone hỏi, chọn **Thay thế**. Không gửi mã của mình cho người khác.
 
 ## 3. Xem và tìm ảnh
 
